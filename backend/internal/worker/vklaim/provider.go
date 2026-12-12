@@ -11,6 +11,8 @@ type VKlaimRecord struct {
 	NoSEP             string     `json:"no_sep"`
 	StatusKlaim       string     `json:"status_klaim"`
 	NilaiDisetujui    int64      `json:"nilai_disetujui"`
+	TarifINACBG       int64      `json:"tarif_inacbg"`
+	INACBGCode        string     `json:"ina_cbg_code,omitempty"`
 	TglVerifikasiBPJS *time.Time `json:"tgl_verifikasi_bpjs,omitempty"`
 }
 

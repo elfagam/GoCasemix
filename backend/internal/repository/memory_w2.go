@@ -269,13 +269,7 @@ func (r *MemoryRepository) QueryD04Claims(_ context.Context, filter DashboardFil
 
 	var out []metrics.D04RawClaim
 	for _, c := range r.claims {
-		if c.TglKirimKlaim != nil {
-			continue
-		}
-		if filter.JenisRawat != "" && c.JenisRawat != filter.JenisRawat {
-			continue
-		}
-		if filter.SMFCode != "" && c.SMFCode != filter.SMFCode {
+		if c.TglKirimKlaim != nil || c.StatusKlaim != "BELUM_KIRIM" || !matchesClaimFilter(c, filter) {
 			continue
 		}
 		out = append(out, metrics.D04RawClaim{

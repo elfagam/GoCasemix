@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +41,7 @@ type memClaim struct {
 	StatusKlaim             string
 	NilaiDisetujui          int64
 	TglVerifikasiBPJS       *time.Time
+	VKlaimSyncedAt          *time.Time
 }
 
 // MemoryRepository provides a clean, thread-safe in-memory Repository fallback
@@ -51,6 +53,7 @@ type MemoryRepository struct {
 	refreshTokens  map[string]*RefreshTokenRecord // keyed by token_hash
 	nextTokID      int64
 	settings       map[string]SystemSetting
+	masterLists    []MasterListRecord
 	publicHolidays []time.Time
 	claims         map[string]*memClaim
 	pendings       []ClaimPendingRecord
@@ -128,6 +131,32 @@ func (r *MemoryRepository) seedDefaults() {
 	}
 	for _, s := range defaultSettings {
 		r.settings[s.Key] = s
+	}
+
+	r.masterLists = []MasterListRecord{
+		{ListType: "SMF", Code: "PENYAKIT_DALAM", Label: "SMF Penyakit Dalam", SortOrder: 10, IsActive: true},
+		{ListType: "SMF", Code: "BEDAH", Label: "SMF Bedah", SortOrder: 20, IsActive: true},
+		{ListType: "SMF", Code: "OBGYN", Label: "SMF Obstetri & Ginekologi", SortOrder: 30, IsActive: true},
+		{ListType: "SMF", Code: "ANAK", Label: "SMF Ilmu Kesehatan Anak", SortOrder: 40, IsActive: true},
+		{ListType: "SMF", Code: "SARAF", Label: "SMF Neurologi / Saraf", SortOrder: 50, IsActive: true},
+		{ListType: "SMF", Code: "JANTUNG", Label: "SMF Jantung & Pembuluh Darah", SortOrder: 60, IsActive: true},
+		{ListType: "SMF", Code: "PARU", Label: "SMF Pulmonologi / Paru", SortOrder: 70, IsActive: true},
+		{ListType: "SMF", Code: "MATA", Label: "SMF Mata", SortOrder: 80, IsActive: true},
+		{ListType: "SMF", Code: "THT", Label: "SMF THT-KL", SortOrder: 90, IsActive: true},
+		{ListType: "SMF", Code: "ORTHOPEDI", Label: "SMF Orthopedi & Traumatologi", SortOrder: 100, IsActive: true},
+		{ListType: "SMF", Code: "BEDAH_ONKOLOGI", Label: "SMF Bedah Onkologi", SortOrder: 110, IsActive: true},
+		{ListType: "SMF", Code: "BEDAH_SARAF", Label: "SMF Bedah Saraf", SortOrder: 120, IsActive: true},
+		{ListType: "SMF", Code: "BEDAH_VASKULER", Label: "SMF Bedah Vaskuler", SortOrder: 130, IsActive: true},
+		{ListType: "SMF", Code: "BTKV", Label: "SMF Bedah Thoraks Kardiovaskular", SortOrder: 140, IsActive: true},
+		{ListType: "SMF", Code: "GIGI_BEDAH_MULUT", Label: "SMF Gigi & Bedah Mulut", SortOrder: 150, IsActive: true},
+		{ListType: "SMF", Code: "HEMODIALISA", Label: "Unit Hemodialisa", SortOrder: 160, IsActive: true},
+		{ListType: "SMF", Code: "IGD", Label: "Instalasi Gawat Darurat", SortOrder: 170, IsActive: true},
+		{ListType: "SMF", Code: "JIWA", Label: "SMF Kesehatan Jiwa / Psikiatri", SortOrder: 180, IsActive: true},
+		{ListType: "SMF", Code: "KULIT_KELAMIN", Label: "SMF Kulit & Kelamin", SortOrder: 190, IsActive: true},
+		{ListType: "SMF", Code: "ONKOLOGI_GINEKOLOGI", Label: "SMF Onkologi Ginekologi", SortOrder: 200, IsActive: true},
+		{ListType: "SMF", Code: "REHAB_MEDIK", Label: "SMF Rehabilitasi Medik", SortOrder: 210, IsActive: true},
+		{ListType: "SMF", Code: "UROLOGI", Label: "SMF Urologi", SortOrder: 220, IsActive: true},
+		{ListType: "SMF", Code: "UMUM", Label: "SMF Umum / Lainnya", SortOrder: 230, IsActive: true},
 	}
 
 	for _, wn := range []string{worker.WorkerASIMRS, worker.WorkerBEKlaim, worker.WorkerCVKlaim} {
@@ -356,6 +385,14 @@ func (r *MemoryRepository) UpdateClaimFromVKlaim(_ context.Context, rec vklaim.V
 	c.StatusKlaim = rec.StatusKlaim
 	c.NilaiDisetujui = rec.NilaiDisetujui
 	c.TglVerifikasiBPJS = rec.TglVerifikasiBPJS
+	if c.EKlaimSyncedAt == nil && c.TarifINACBG == 0 && rec.TarifINACBG > 0 {
+		c.TarifINACBG = rec.TarifINACBG
+	}
+	if c.INACBGCode == "" && strings.TrimSpace(rec.INACBGCode) != "" {
+		c.INACBGCode = strings.TrimSpace(rec.INACBGCode)
+	}
+	now := time.Now().UTC()
+	c.VKlaimSyncedAt = &now
 	return nil
 }
 
@@ -452,6 +489,39 @@ func (r *MemoryRepository) UpsertSettings(_ context.Context, updates map[string]
 	return nil
 }
 
+func (r *MemoryRepository) ListMasterLists(_ context.Context, listType string) ([]MasterListRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	lt := strings.ToUpper(strings.TrimSpace(listType))
+	out := make([]MasterListRecord, 0, len(r.masterLists))
+	for _, item := range r.masterLists {
+		if !item.IsActive {
+			continue
+		}
+		if lt != "" && item.ListType != lt {
+			continue
+		}
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ListType != out[j].ListType {
+			return out[i].ListType < out[j].ListType
+		}
+		if out[i].SortOrder != out[j].SortOrder {
+			return out[i].SortOrder < out[j].SortOrder
+		}
+		return out[i].Code < out[j].Code
+	})
+	return out, nil
+}
+
+func effectiveTarifINACBG(c *memClaim) int64 {
+	if c.TarifINACBG > 0 {
+		return c.TarifINACBG
+	}
+	return c.NilaiDisetujui
+}
+
 func matchesClaimFilter(c *memClaim, f DashboardFilter) bool {
 	if f.Tahun > 0 && c.TglPulang.Year() != f.Tahun {
 		return false
@@ -479,7 +549,7 @@ func (r *MemoryRepository) QueryD01Input(_ context.Context, filter DashboardFilt
 		in.TotalSEP++
 		if c.StatusKlaim != "BELUM_KIRIM" {
 			in.SubmittedSEP++
-			in.TotalTarifDiajukan += c.TarifINACBG
+			in.TotalTarifDiajukan += effectiveTarifINACBG(c)
 		}
 		if c.StatusKlaim == "PENDING" {
 			in.PendingSEP++
@@ -515,7 +585,7 @@ func (r *MemoryRepository) QueryD02Rows(_ context.Context, filter DashboardFilte
 			Bulan:       int(c.TglPulang.Month()),
 			StatusKlaim: c.StatusKlaim,
 			Count:       1,
-			Nominal:     c.TarifINACBG,
+			Nominal:     effectiveTarifINACBG(c),
 		})
 	}
 	return out, nil
@@ -537,7 +607,7 @@ func (r *MemoryRepository) QueryD09Rows(_ context.Context, filter DashboardFilte
 			SMFCode:        c.SMFCode,
 			KelompokKasus:  kk,
 			TotalSEP:       1,
-			SumTarifINACBG: c.TarifINACBG,
+			SumTarifINACBG: effectiveTarifINACBG(c),
 			SumBiayaRiil:   c.BiayaRiilRS,
 		})
 	}

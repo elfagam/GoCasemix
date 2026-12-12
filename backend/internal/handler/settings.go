@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/rsas/gocasemix/backend/internal/middleware"
 	"github.com/rsas/gocasemix/backend/internal/repository"
@@ -72,4 +73,17 @@ func (h *SettingsHandler) UpdateSettings(w http.ResponseWriter, r *http.Request)
 		"settings":     updated,
 		"mv_refreshed": mvRefreshed,
 	}, h.enableIDRG, "")
+}
+
+func (h *SettingsHandler) GetMasterLists(w http.ResponseWriter, r *http.Request) {
+	listType := strings.TrimSpace(r.URL.Query().Get("list_type"))
+	if listType == "" {
+		listType = strings.TrimSpace(r.URL.Query().Get("category"))
+	}
+	items, err := h.repo.ListMasterLists(r.Context(), listType)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "MASTER_LISTS_READ_ERROR", "Gagal memuat daftar referensi master.", nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, items, h.enableIDRG, "")
 }

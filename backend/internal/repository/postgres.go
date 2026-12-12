@@ -174,9 +174,7 @@ func (r *PostgresRepository) InsertAuditLog(ctx context.Context, entry middlewar
 	return err
 }
 
-// Worker A: Upsert strictly SIMRS-owned columns by no_sep.
-func (r *PostgresRepository) UpsertClaimFromSIMRS(ctx context.Context, ep simrs.SIMRSEpisode) error {
-	const q = `
+const upsertClaimFromSIMRSQuery = `
 		INSERT INTO claims (
 			no_sep, tgl_pulang, jenis_rawat, smf_code, kelas_rawat, kode_dpjp,
 			biaya_riil_rs, los_hari, is_resume_24_jam, resume_signed_at,
@@ -197,11 +195,18 @@ func (r *PostgresRepository) UpsertClaimFromSIMRS(ctx context.Context, ep simrs.
 			simrs_updated_at = EXCLUDED.simrs_updated_at,
 			updated_at = NOW()
 	`
-	_, err := r.pool.Exec(ctx, q,
+
+func simrsClaimArgs(ep simrs.SIMRSEpisode) []any {
+	return []any{
 		ep.NoSEP, ep.TglPulang, ep.JenisRawat, ep.SMFCode, ep.KelasRawat, ep.KodeDPJP,
 		ep.BiayaRiilRS, ep.LOSHari, ep.IsResume24Jam, ep.ResumeSignedAt,
 		ep.IsReadmisi30Hari, ep.HariSejakPulangTerakhir, ep.SIMRSUpdatedAt,
-	)
+	}
+}
+
+// Worker A: Upsert strictly SIMRS-owned columns by no_sep.
+func (r *PostgresRepository) UpsertClaimFromSIMRS(ctx context.Context, ep simrs.SIMRSEpisode) error {
+	_, err := r.pool.Exec(ctx, upsertClaimFromSIMRSQuery, simrsClaimArgs(ep)...)
 	return err
 }
 
@@ -269,18 +274,30 @@ func (r *PostgresRepository) UpdateClaimFromEKlaim(ctx context.Context, res ekla
 	return err
 }
 
-// Worker C: Update strictly V-Klaim columns (status_klaim, nilai_disetujui, tgl_verifikasi_bpjs).
-func (r *PostgresRepository) UpdateClaimFromVKlaim(ctx context.Context, rec vklaim.VKlaimRecord) error {
-	const q = `
+const updateClaimFromVKlaimQuery = `
 		UPDATE claims SET
 			status_klaim = $2,
 			nilai_disetujui = $3,
 			tgl_verifikasi_bpjs = $4,
+			tarif_inacbg = CASE
+				WHEN eklaim_synced_at IS NULL AND COALESCE(tarif_inacbg, 0) = 0 AND $5 > 0 THEN $5
+				ELSE tarif_inacbg
+			END,
+			ina_cbg_code = CASE
+				WHEN (ina_cbg_code IS NULL OR ina_cbg_code = '') AND NULLIF($6, '') IS NOT NULL THEN $6
+				ELSE ina_cbg_code
+			END,
 			vklaim_synced_at = NOW(),
 			updated_at = NOW()
 		WHERE no_sep = $1
 	`
-	_, err := r.pool.Exec(ctx, q, rec.NoSEP, rec.StatusKlaim, rec.NilaiDisetujui, rec.TglVerifikasiBPJS)
+
+// Worker C: Update V-Klaim columns and backfill tarif_inacbg/ina_cbg_code when E-Klaim has not synced.
+func (r *PostgresRepository) UpdateClaimFromVKlaim(ctx context.Context, rec vklaim.VKlaimRecord) error {
+	_, err := r.pool.Exec(ctx, updateClaimFromVKlaimQuery,
+		rec.NoSEP, rec.StatusKlaim, rec.NilaiDisetujui, rec.TglVerifikasiBPJS,
+		rec.TarifINACBG, rec.INACBGCode,
+	)
 	return err
 }
 
@@ -468,6 +485,43 @@ func (r *PostgresRepository) UpsertSettings(ctx context.Context, updates map[str
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+func (r *PostgresRepository) ListMasterLists(ctx context.Context, listType string) ([]MasterListRecord, error) {
+	lt := strings.ToUpper(strings.TrimSpace(listType))
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if lt != "" {
+		rows, err = r.pool.Query(ctx, `
+			SELECT list_type, code, label, sort_order, is_active
+			FROM master_lists
+			WHERE is_active = TRUE AND list_type = $1
+			ORDER BY sort_order ASC, code ASC
+		`, lt)
+	} else {
+		rows, err = r.pool.Query(ctx, `
+			SELECT list_type, code, label, sort_order, is_active
+			FROM master_lists
+			WHERE is_active = TRUE
+			ORDER BY list_type ASC, sort_order ASC, code ASC
+		`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]MasterListRecord, 0)
+	for rows.Next() {
+		var item MasterListRecord
+		if err := rows.Scan(&item.ListType, &item.Code, &item.Label, &item.SortOrder, &item.IsActive); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 func buildClaimFilterClause(filter DashboardFilter, tahunCol, bulanCol string) (string, []any) {

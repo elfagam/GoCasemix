@@ -16,14 +16,21 @@ type rawMonitoringResponse struct {
 }
 
 type vklaimRawItem struct {
-	NoSEP         string         `json:"noSEP"`
-	Status        string         `json:"status"`
-	TglVerifikasi string         `json:"tglVerifikasi"`
-	Biaya         vklaimRawBiaya `json:"biaya"`
+	NoSEP         string          `json:"noSEP"`
+	Status        string          `json:"status"`
+	TglVerifikasi string          `json:"tglVerifikasi"`
+	Inacbg        vklaimRawINACBG `json:"Inacbg"`
+	Biaya         vklaimRawBiaya  `json:"biaya"`
+}
+
+type vklaimRawINACBG struct {
+	Kode string `json:"kode"`
 }
 
 type vklaimRawBiaya struct {
-	BySetujui json.RawMessage `json:"bySetujui"`
+	ByPengajuan   json.RawMessage `json:"byPengajuan"`
+	BySetujui     json.RawMessage `json:"bySetujui"`
+	ByTarifGruper json.RawMessage `json:"byTarifGruper"`
 }
 
 // ParseMonitoringJSON parses decrypted V-Klaim JSON into Zero-PII VKlaimRecord slices.
@@ -44,6 +51,18 @@ func ParseMonitoringJSON(decryptedJSON string) ([]VKlaimRecord, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parse bySetujui for sep %s: %w", noSEP, err)
 		}
+		gruper, err := parseWholeIDR(item.Biaya.ByTarifGruper)
+		if err != nil {
+			return nil, fmt.Errorf("parse byTarifGruper for sep %s: %w", noSEP, err)
+		}
+		pengajuan, err := parseWholeIDR(item.Biaya.ByPengajuan)
+		if err != nil {
+			return nil, fmt.Errorf("parse byPengajuan for sep %s: %w", noSEP, err)
+		}
+		tarifINACBG := gruper
+		if tarifINACBG <= 0 {
+			tarifINACBG = pengajuan
+		}
 		var tglVerif *time.Time
 		if ts := strings.TrimSpace(item.TglVerifikasi); ts != "" {
 			if parsed, err := time.Parse("2006-01-02", ts); err == nil {
@@ -55,6 +74,8 @@ func ParseMonitoringJSON(decryptedJSON string) ([]VKlaimRecord, error) {
 			NoSEP:             noSEP,
 			StatusKlaim:       normalizeVKlaimStatus(item.Status),
 			NilaiDisetujui:    approved,
+			TarifINACBG:       tarifINACBG,
+			INACBGCode:        strings.TrimSpace(item.Inacbg.Kode),
 			TglVerifikasiBPJS: tglVerif,
 		})
 	}
@@ -82,16 +103,29 @@ func parseWholeIDR(raw json.RawMessage) (int64, error) {
 }
 
 func normalizeVKlaimStatus(raw string) string {
-	switch strings.ToUpper(strings.TrimSpace(raw)) {
-	case "LAYAK", "DISETUJUI", "SELESAI":
+	status := strings.ToUpper(strings.TrimSpace(raw))
+	// BPJS prefixes monitoring labels with the status code, e.g. "3#Klaim".
+	code, _, _ := strings.Cut(status, "#")
+	switch strings.TrimSpace(code) {
+	case "1":
+		return "TERKIRIM"
+	case "2":
+		return "PENDING"
+	case "3":
 		return "LAYAK"
-	case "PENDING", "PROSES VERIFIKASI", "PENDING VERIFIKASI":
+	case "4":
+		return "TIDAK_LAYAK"
+	}
+	switch status {
+	case "LAYAK", "DISETUJUI", "SELESAI", "KLAIM":
+		return "LAYAK"
+	case "PENDING", "PENDING VERIFIKASI", "KLAIM PENDING":
 		return "PENDING"
 	case "DISPUTE", "SENGKETA":
 		return "DISPUTE"
-	case "TIDAK_LAYAK", "TIDAK LAYAK", "DITOLAK":
+	case "TIDAK_LAYAK", "TIDAK LAYAK", "KLAIM TIDAK LAYAK", "DITOLAK":
 		return "TIDAK_LAYAK"
-	case "TERKIRIM", "PROSES KLAIM":
+	case "TERKIRIM", "PROSES KLAIM", "PROSES VERIFIKASI":
 		return "TERKIRIM"
 	default:
 		return "TERKIRIM"

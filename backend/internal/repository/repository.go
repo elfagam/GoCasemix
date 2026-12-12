@@ -52,6 +52,15 @@ type SystemSetting struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// MasterListRecord represents an active reference item in master_lists (e.g., SMF, UNIT_ASAL).
+type MasterListRecord struct {
+	ListType  string `json:"list_type"`
+	Code      string `json:"code"`
+	Label     string `json:"label"`
+	SortOrder int    `json:"sort_order"`
+	IsActive  bool   `json:"is_active"`
+}
+
 // DashboardFilter carries global query parameters for Wave 1 & Wave 2 dashboard endpoints.
 type DashboardFilter struct {
 	Tahun      int
@@ -293,6 +302,7 @@ type Repository interface {
 	// Settings & Calendar
 	ListSettings(ctx context.Context) ([]SystemSetting, error)
 	UpsertSettings(ctx context.Context, updates map[string]string, updatedBy *int64) error
+	ListMasterLists(ctx context.Context, listType string) ([]MasterListRecord, error)
 	ListPublicHolidays(ctx context.Context) ([]time.Time, error)
 	LookupClaimBySEP(ctx context.Context, noSEP string) (*ClaimLookup, error)
 
@@ -306,6 +316,7 @@ type Repository interface {
 	// Wave 2 Dashboard Queries (D03, D04, D05, D06, D07, D08)
 	QueryD03Inputs(ctx context.Context, filter DashboardFilter) ([]metrics.D03PendingItem, []metrics.D03DisputeItem, error)
 	QueryD04Claims(ctx context.Context, filter DashboardFilter) ([]metrics.D04RawClaim, error)
+	QueryD04ClaimDetails(ctx context.Context, filter D04DetailFilter) (D04DetailPage, error)
 	QueryD05Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D05AuditRow, error)
 	QueryD06D07Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D06RowInput, []metrics.D07RowInput, error)
 	QueryD08Queries(ctx context.Context, filter DashboardFilter) ([]metrics.D08QueryItem, error)

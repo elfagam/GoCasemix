@@ -137,12 +137,28 @@ func TestHTTPAdapterFetchEpisodesPaginationAndAuth(t *testing.T) {
 }
 
 func TestMySQLROQueryZeroPIIInvariant(t *testing.T) {
-	// Verify outer SELECT of the Zero-PII CTE never projects patient identity columns.
-	parts := strings.Split(zeroPIIEpisodesBaseCTE, "FROM base_episodes")
-	if len(parts) != 2 {
-		t.Fatalf("expected base_episodes projection in CTE")
+	upper := strings.ToUpper(zeroPIIEpisodesBaseQuery)
+	if strings.Contains(upper, "WITH ") {
+		t.Errorf("SQL query must use derived tables (MySQL 5.7 compatible), not CTE WITH syntax")
 	}
-	outerSelect := strings.ToLower(parts[0][strings.LastIndex(parts[0], "SELECT"):])
+	for _, want := range []string{
+		"AS KI_AGG",
+		"WHERE BILLING.NO_RAWAT = PAGE.NO_RAWAT",
+		"LEFT JOIN (",
+		"LEFT JOIN SPESIALIS S_BPJS",
+		"FROM BRIDGING_SEP BS_RI",
+	} {
+		if !strings.Contains(upper, want) {
+			t.Errorf("expected derived table clause %q in SQL query", want)
+		}
+	}
+
+	// Verify outer SELECT never projects patient identity columns.
+	parts := strings.SplitN(zeroPIIEpisodesBaseQuery, "FROM (", 2)
+	if len(parts) != 2 {
+		t.Fatalf("expected outer SELECT ... FROM (...) derived table structure")
+	}
+	outerSelect := strings.ToLower(parts[0])
 	for _, forbidden := range []string{"no_rkm_medis", "nm_pasien", "no_ktp", "no_peserta", "alamat", "tgl_lahir"} {
 		if strings.Contains(outerSelect, forbidden) {
 			t.Errorf("outer SELECT must not project PII column %q", forbidden)

@@ -92,6 +92,9 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.Handle("GET /api/v1/dashboard/pending-aging",
 		authMW(middleware.RequirePermission(auth.PermDashboardPendingAging)(smfMW(http.HandlerFunc(dashH.PendingAging)))),
 	)
+	mux.Handle("GET /api/v1/dashboard/pending-aging/claims",
+		authMW(middleware.RequirePermission(auth.PermDashboardClaimAudit)(smfMW(http.HandlerFunc(dashH.PendingAgingClaimDetails)))),
+	)
 	mux.Handle("GET /api/v1/dashboard/coding-idrg",
 		authMW(middleware.RequirePermission(auth.PermDashboardCodingIDRG)(smfMW(http.HandlerFunc(dashH.CodingIDRG)))),
 	)
@@ -227,12 +230,15 @@ func NewRouter(deps RouterDeps) http.Handler {
 		authMW(exportWatchlistMW(http.HandlerFunc(exportH.WatchlistCSV))),
 	)
 
-	// Settings endpoints (Read: authenticated; Write: ADMIN_IT)
+	// Settings & Master Lists endpoints (Read: authenticated; Write: ADMIN_IT)
 	mux.Handle("GET /api/v1/settings",
 		authMW(middleware.RequirePermission(auth.PermSettingsRead)(http.HandlerFunc(settingsH.GetSettings))),
 	)
 	mux.Handle("PUT /api/v1/settings",
 		authMW(middleware.RequireRoles(auth.RoleAdminIT)(http.HandlerFunc(settingsH.UpdateSettings))),
+	)
+	mux.Handle("GET /api/v1/master-lists",
+		authMW(http.HandlerFunc(settingsH.GetMasterLists)),
 	)
 
 	// Sync monitoring & manual trigger (Trigger: ADMIN_IT only)
@@ -242,6 +248,17 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.Handle("POST /api/v1/sync/trigger/{worker}",
 		authMW(middleware.RequireRoles(auth.RoleAdminIT)(http.HandlerFunc(syncH.Trigger))),
 	)
+	location, err := time.LoadLocation(deps.Config.AppTZ)
+	if err != nil || deps.Config.AppTZ == "" {
+		location = time.UTC
+	}
+	importH := historicalImportHandler{audit: deps.Repo, location: location, enableIDRG: deps.Config.EnableIDRG}
+	if deps.Config.SupportsHistoricalImport() {
+		importH.queue, _ = deps.Repo.(historicalImportQueue)
+	}
+	admin := middleware.RequireRoles(auth.RoleAdminIT)
+	mux.Handle("GET /api/v1/sync/imports", authMW(admin(http.HandlerFunc(importH.latest))))
+	mux.Handle("POST /api/v1/sync/imports", authMW(admin(http.HandlerFunc(importH.start))))
 
 	return middleware.CORS(deps.Config.CORSAllowedOrigins)(middleware.CSRFProtect()(mux))
 }
