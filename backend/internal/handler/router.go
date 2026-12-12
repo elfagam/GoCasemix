@@ -27,6 +27,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux := http.NewServeMux()
 
 	authH := NewAuthHandler(deps.Repo, deps.Tokens, deps.Config.EnableIDRG)
+	usersH := NewUsersHandler(deps.Repo, deps.Config.EnableIDRG)
 	dashH := NewDashboardHandler(deps.Repo, deps.Config.EnableIDRG)
 	opH := NewOperationalHandler(deps.Repo, deps.Engine, deps.Config.EnableIDRG)
 	selfAuditH := NewSelfAuditHandler(deps.Repo, deps.Config.EnableIDRG)
@@ -77,6 +78,14 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/refresh", authH.Refresh)
 	mux.Handle("POST /api/v1/auth/logout", authMW(http.HandlerFunc(authH.Logout)))
 	mux.Handle("GET /api/v1/auth/me", authMW(http.HandlerFunc(authH.Me)))
+	mux.Handle("POST /api/v1/auth/change-password", authMW(http.HandlerFunc(authH.ChangePassword)))
+
+	// User Management endpoints (ADMIN_IT only via PermUsersManage)
+	usersManageMW := middleware.RequirePermission(auth.PermUsersManage)
+	mux.Handle("GET /api/v1/users", authMW(usersManageMW(http.HandlerFunc(usersH.ListUsers))))
+	mux.Handle("POST /api/v1/users", authMW(usersManageMW(http.HandlerFunc(usersH.CreateUser))))
+	mux.Handle("PATCH /api/v1/users/{id}", authMW(usersManageMW(http.HandlerFunc(usersH.UpdateUser))))
+	mux.Handle("POST /api/v1/users/{id}/reset-password", authMW(usersManageMW(http.HandlerFunc(usersH.ResetPassword))))
 
 	// Wave 1 Dashboard endpoints (Auth + RBAC + SMF Isolation)
 	smfMW := middleware.EnforceSMFIsolation()
@@ -169,11 +178,17 @@ func NewRouter(deps RouterDeps) http.Handler {
 	)
 
 	// Modul D: RI Pre-Coding Document Checklists (Bonus 4 -> D12 Companion Gate)
+	mux.Handle("GET /api/v1/ri-checklists/claim-options",
+		authMW(opWriteMW(smfMW(http.HandlerFunc(riChecklistH.SearchClaims)))),
+	)
 	mux.Handle("GET /api/v1/ri-checklists",
 		authMW(middleware.RequirePermission(auth.PermDashboardDocumentation)(smfMW(http.HandlerFunc(riChecklistH.List)))),
 	)
 	mux.Handle("GET /api/v1/ri-checklists/summary",
 		authMW(middleware.RequirePermission(auth.PermDashboardDocumentation)(smfMW(http.HandlerFunc(riChecklistH.Summary)))),
+	)
+	mux.Handle("GET /api/v1/ri-checklists/{id}",
+		authMW(middleware.RequirePermission(auth.PermDashboardDocumentation)(smfMW(http.HandlerFunc(riChecklistH.Get)))),
 	)
 	mux.Handle("POST /api/v1/ri-checklists",
 		authMW(opWriteMW(smfMW(http.HandlerFunc(riChecklistH.Upsert)))),

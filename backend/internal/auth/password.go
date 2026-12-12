@@ -22,10 +22,35 @@ const (
 )
 
 var (
-	ErrInvalidHashFormat  = errors.New("invalid argon2id hash format")
-	ErrIncompatibleArgon  = errors.New("incompatible argon2id version")
-	ErrPasswordEmpty      = errors.New("password must not be empty")
+	ErrInvalidHashFormat = errors.New("invalid argon2id hash format")
+	ErrIncompatibleArgon = errors.New("incompatible argon2id version")
+	ErrPasswordEmpty     = errors.New("password must not be empty")
+	ErrPasswordPolicy    = errors.New("password minimal 10 karakter dan harus mengandung huruf besar (A-Z), huruf kecil (a-z), serta angka (0-9)")
 )
+
+// ValidatePasswordPolicy enforces RSAS Casemix password strength policy:
+// minimum 10 characters, containing at least 1 uppercase letter (A-Z),
+// 1 lowercase letter (a-z), and 1 digit (0-9).
+func ValidatePasswordPolicy(password string) error {
+	if len(password) < 10 {
+		return ErrPasswordPolicy
+	}
+	var hasUpper, hasLower, hasDigit bool
+	for _, r := range password {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			hasUpper = true
+		case r >= 'a' && r <= 'z':
+			hasLower = true
+		case r >= '0' && r <= '9':
+			hasDigit = true
+		}
+	}
+	if !hasUpper || !hasLower || !hasDigit {
+		return ErrPasswordPolicy
+	}
+	return nil
+}
 
 // HashPassword hashes a plaintext password using Argon2id and returns a PHC-formatted string.
 func HashPassword(password string) (string, error) {

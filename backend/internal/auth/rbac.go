@@ -23,6 +23,7 @@ type Permission string
 const (
 	PermDashboardSummary       Permission = "dashboard:summary"       // D01, D02
 	PermDashboardPendingAging  Permission = "dashboard:pending_aging" // D03, D04
+	PermDashboardClaimAudit    Permission = "dashboard:claim_audit"   // D04 SEP details
 	PermDashboardCodingIDRG    Permission = "dashboard:coding_idrg"   // D05-D07
 	PermDashboardDocumentation Permission = "dashboard:documentation" // D08, D12
 	PermDashboardCostAnalysis  Permission = "dashboard:cost_analysis" // D09, D11
@@ -33,6 +34,7 @@ const (
 	PermSyncStatusRead         Permission = "sync:status"
 	PermSyncTrigger            Permission = "sync:trigger"
 	PermAuditLogsRead          Permission = "audit_logs:read"
+	PermUsersManage            Permission = "users:manage"
 )
 
 var (
@@ -44,6 +46,7 @@ var rolePermissions = map[string]map[Permission]bool{
 	RoleAdminIT: {
 		PermDashboardSummary:       true,
 		PermDashboardPendingAging:  true,
+		PermDashboardClaimAudit:    true,
 		PermDashboardCodingIDRG:    true,
 		PermDashboardDocumentation: true,
 		PermDashboardCostAnalysis:  true,
@@ -54,10 +57,12 @@ var rolePermissions = map[string]map[Permission]bool{
 		PermSyncStatusRead:         true,
 		PermSyncTrigger:            true,
 		PermAuditLogsRead:          true,
+		PermUsersManage:            true,
 	},
 	RoleDireksi: {
 		PermDashboardSummary:       true,
 		PermDashboardPendingAging:  true,
+		PermDashboardClaimAudit:    true,
 		PermDashboardCodingIDRG:    true,
 		PermDashboardDocumentation: true,
 		PermDashboardCostAnalysis:  true,
@@ -70,6 +75,7 @@ var rolePermissions = map[string]map[Permission]bool{
 	RoleKepalaPenjaminan: {
 		PermDashboardSummary:       true,
 		PermDashboardPendingAging:  true,
+		PermDashboardClaimAudit:    true,
 		PermDashboardCodingIDRG:    true,
 		PermDashboardDocumentation: true,
 		PermDashboardCostAnalysis:  true,
@@ -110,6 +116,7 @@ var rolePermissions = map[string]map[Permission]bool{
 	RoleKeuangan: {
 		PermDashboardSummary:      true,
 		PermDashboardPendingAging: true,
+		PermDashboardClaimAudit:   true,
 		PermDashboardCostAnalysis: true,
 		PermDashboardReconcile:    true,
 		PermSettingsRead:          true,
@@ -117,6 +124,7 @@ var rolePermissions = map[string]map[Permission]bool{
 	RoleSPI: {
 		PermDashboardSummary:       true,
 		PermDashboardPendingAging:  true,
+		PermDashboardClaimAudit:    true,
 		PermDashboardCodingIDRG:    true,
 		PermDashboardDocumentation: true,
 		PermDashboardCostAnalysis:  true,
@@ -163,6 +171,7 @@ func PermissionsForRole(role string) []string {
 //   - User MUST have a non-empty SMFCode.
 //   - If requestedSMF is empty, returns user's SMFCode.
 //   - If requestedSMF differs from user's SMFCode, returns ErrSMFForbidden (403).
+//
 // For all other roles, returns requestedSMF (trimmed) unchanged.
 func EnforceSMFScope(user *AuthUser, requestedSMF string) (string, error) {
 	req := strings.TrimSpace(requestedSMF)

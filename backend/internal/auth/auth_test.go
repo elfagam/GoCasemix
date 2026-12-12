@@ -92,13 +92,19 @@ func TestTokenManager_GenerateAndParse(t *testing.T) {
 }
 
 func TestRBAC_MatrixAndSMFIsolation(t *testing.T) {
-	// Sync trigger is ADMIN_IT only
+	// Sync trigger & user management are ADMIN_IT only
 	if !HasPermission(RoleAdminIT, PermSyncTrigger) {
 		t.Fatal("ADMIN_IT must have PermSyncTrigger")
+	}
+	if !HasPermission(RoleAdminIT, PermUsersManage) {
+		t.Fatal("ADMIN_IT must have PermUsersManage")
 	}
 	for _, role := range []string{RoleDireksi, RoleKepalaPenjaminan, RoleKetuaSMF, RoleKoder, RoleKeuangan, RoleVerifikator, RoleSPI} {
 		if HasPermission(role, PermSyncTrigger) {
 			t.Fatalf("role %s must NOT have PermSyncTrigger", role)
+		}
+		if HasPermission(role, PermUsersManage) {
+			t.Fatalf("role %s must NOT have PermUsersManage", role)
 		}
 	}
 
@@ -143,5 +149,35 @@ func TestRBAC_MatrixAndSMFIsolation(t *testing.T) {
 	scope, err = EnforceSMFScope(direksi, "BEDAH")
 	if err != nil || scope != "BEDAH" {
 		t.Fatalf("expected DIREKSI to query BEDAH, got %q err=%v", scope, err)
+	}
+}
+
+func TestValidatePasswordPolicy(t *testing.T) {
+	valid := []string{
+		"Casemix2027",
+		"RSAS-Admin-99!",
+		"Abcdefgh12",
+		"01234567aZ",
+	}
+	for _, pw := range valid {
+		if err := ValidatePasswordPolicy(pw); err != nil {
+			t.Errorf("expected password %q to pass policy, got error: %v", pw, err)
+		}
+	}
+
+	invalid := []struct {
+		name string
+		pw   string
+	}{
+		{"empty", ""},
+		{"too_short_9_chars", "Abcdefg12"},
+		{"no_uppercase", "casemix2027!"},
+		{"no_lowercase", "CASEMIX2027!"},
+		{"no_digit", "CasemixRSAS!"},
+	}
+	for _, tc := range invalid {
+		if err := ValidatePasswordPolicy(tc.pw); err == nil {
+			t.Errorf("case %s (%q): expected error, got nil", tc.name, tc.pw)
+		}
 	}
 }

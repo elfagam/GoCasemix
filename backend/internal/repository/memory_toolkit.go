@@ -255,18 +255,13 @@ func cloneIntPtr(src *int) *int {
 
 func enrichRIChecklistRecord(rec RIDocumentChecklistRecord) RIDocumentChecklistRecord {
 	rec.BagianAItems = cloneStringMapNormalized(rec.BagianAItems)
-	rec.BagianBItems = cloneStringMapNormalized(rec.BagianBItems)
+	rec.BagianBItems = metrics.ActiveRIChecklistBItems(metrics.NormalizeRIChecklistBItems(cloneStringMapNormalized(rec.BagianBItems)), rec.KategoriKhusus)
 	rec.KategoriKhusus = cloneNonNilStringSlice(rec.KategoriKhusus)
 	rec.UnitTujuanKembali = cloneStringPtr(rec.UnitTujuanKembali)
 	rec.TglDikembalikan = cloneStringPtr(rec.TglDikembalikan)
 	rec.TglKembaliLengkap = cloneStringPtr(rec.TglKembaliLengkap)
 
-	rec.JumlahKurang = metrics.CountRIChecklistMissing(rec.BagianAItems, rec.BagianBItems)
-	if rec.JumlahKurang > 0 {
-		rec.StatusBerkas = "KURANG"
-	} else {
-		rec.StatusBerkas = "LENGKAP"
-	}
+	rec.StatusBerkas, rec.JumlahKurang, _ = metrics.EvaluateRIChecklist(rec.BagianAItems, rec.BagianBItems, rec.KategoriKhusus)
 
 	if t, ok := parseDateStr(rec.TglPeriksa); ok {
 		rec.TglPeriksa = t.Format("2006-01-02")
@@ -318,6 +313,72 @@ func riChecklistRecordsToMetricInputs(records []RIDocumentChecklistRecord) []met
 	return inputs
 }
 
+func (r *MemoryRepository) SearchRIChecklistClaims(_ context.Context, filter DashboardFilter, noSEP string) ([]RIChecklistClaimOption, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	registered := make(map[string]int64, len(r.riDocChecklists))
+	for _, rec := range r.riDocChecklists {
+		registered[rec.NoSEP] = rec.ID
+	}
+	items := make([]RIChecklistClaimOption, 0)
+	for _, c := range r.claims {
+		if c.JenisRawat != "RI" || (filter.SMFCode != "" && c.SMFCode != filter.SMFCode) {
+			continue
+		}
+		id, hasChecklist := registered[c.NoSEP]
+		if noSEP == "" {
+			if hasChecklist || c.TglPulang.Year() != filter.Tahun ||
+				(filter.Bulan != nil && int(c.TglPulang.Month()) != *filter.Bulan) {
+				continue
+			}
+		} else if !strings.HasPrefix(c.NoSEP, noSEP) {
+			continue
+		}
+		item := RIChecklistClaimOption{
+			NoSEP: c.NoSEP, SMFCode: c.SMFCode, TglPulang: c.TglPulang.Format(time.DateOnly), LOSHari: c.LOSHari,
+			KelompokKasus: c.KelompokKasus,
+		}
+		if c.IsResume24Jam != nil {
+			value := *c.IsResume24Jam
+			item.IsResume24Jam = &value
+		}
+		if c.ResumeSignedAt != nil {
+			value := *c.ResumeSignedAt
+			item.ResumeSigned = &value
+		}
+		if hasChecklist {
+			item.ChecklistID = &id
+		}
+		items = append(items, item)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if (items[i].NoSEP == noSEP) != (items[j].NoSEP == noSEP) {
+			return items[i].NoSEP == noSEP
+		}
+		if items[i].TglPulang != items[j].TglPulang {
+			return items[i].TglPulang > items[j].TglPulang
+		}
+		return items[i].NoSEP < items[j].NoSEP
+	})
+	return items[:min(len(items), PendingClaimSearchLimit)], nil
+}
+
+func (r *MemoryRepository) riChecklistWithReferences(rec RIDocumentChecklistRecord) RIDocumentChecklistRecord {
+	if claim := r.claims[rec.NoSEP]; claim != nil {
+		rec.TglPulang = claim.TglPulang.Format(time.DateOnly)
+		rec.KelompokKasus = claim.KelompokKasus
+	}
+	if rec.CheckedBy != nil {
+		if user := r.users[*rec.CheckedBy]; user != nil {
+			rec.DiperiksaOleh = user.Username
+			if user.KodeKoder != nil && *user.KodeKoder != "" {
+				rec.DiperiksaOleh = *user.KodeKoder
+			}
+		}
+	}
+	return rec
+}
+
 func (r *MemoryRepository) ListRIDocumentChecklists(_ context.Context, filter RIChecklistFilter) ([]RIDocumentChecklistRecord, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -340,7 +401,7 @@ func (r *MemoryRepository) ListRIDocumentChecklists(_ context.Context, filter RI
 		if filter.NoSEP != "" && enriched.NoSEP != filter.NoSEP {
 			continue
 		}
-		out = append(out, enriched)
+		out = append(out, r.riChecklistWithReferences(enriched))
 	}
 
 	sort.Slice(out, func(i, j int) bool {
@@ -358,7 +419,7 @@ func (r *MemoryRepository) GetRIDocumentChecklistByID(_ context.Context, id int6
 
 	for _, rec := range r.riDocChecklists {
 		if rec.ID == id {
-			cp := enrichRIChecklistRecord(rec)
+			cp := r.riChecklistWithReferences(enrichRIChecklistRecord(rec))
 			return &cp, nil
 		}
 	}

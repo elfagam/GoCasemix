@@ -20,15 +20,52 @@ var (
 
 // UserRecord represents a row in the users table (Zero PII — system account only).
 type UserRecord struct {
-	ID           int64      `json:"id"`
-	Username     string     `json:"username"`
-	FullName     string     `json:"full_name"`
-	PasswordHash string     `json:"-"`
-	RoleCode     string     `json:"role_code"`
-	SMFCode      *string    `json:"smf_code,omitempty"`
-	KodeKoder    *string    `json:"kode_koder,omitempty"`
-	IsActive     bool       `json:"is_active"`
-	LastLoginAt  *time.Time `json:"last_login_at,omitempty"`
+	ID                 int64      `json:"id"`
+	Username           string     `json:"username"`
+	FullName           string     `json:"full_name"`
+	EmployeeCode       *string    `json:"employee_code,omitempty"`
+	PasswordHash       string     `json:"-"`
+	RoleCode           string     `json:"role_code"`
+	SMFCode            *string    `json:"smf_code,omitempty"`
+	KodeKoder          *string    `json:"kode_koder,omitempty"`
+	IsActive           bool       `json:"is_active"`
+	FRM024Ref          *string    `json:"frm024_ref,omitempty"`
+	LastLoginAt        *time.Time `json:"last_login_at,omitempty"`
+	LastAccessReviewAt *time.Time `json:"last_access_review_at,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+}
+
+// UserFilter carries query filters for GET /api/v1/users.
+type UserFilter struct {
+	Search   string
+	RoleCode string
+	IsActive *bool
+}
+
+// CreateUserInput holds validated fields for creating a system user account (FRM-024/REG-024).
+type CreateUserInput struct {
+	Username     string
+	FullName     string
+	EmployeeCode *string
+	PasswordHash string
+	RoleCode     string
+	SMFCode      *string
+	KodeKoder    *string
+	IsActive     bool
+	FRM024Ref    *string
+}
+
+// UpdateUserInput holds normalized fields for updating a system user account.
+type UpdateUserInput struct {
+	FullName           string
+	EmployeeCode       *string
+	RoleCode           string
+	SMFCode            *string
+	KodeKoder          *string
+	IsActive           bool
+	FRM024Ref          *string
+	LastAccessReviewAt *time.Time
 }
 
 // RefreshTokenRecord represents a row in user_refresh_tokens (SHA-256 hashed).
@@ -236,8 +273,19 @@ type RIChecklistFilter struct {
 	Tahun        int
 	Bulan        *int
 	SMFCode      string
-	StatusBerkas string // LENGKAP | KURANG
+	StatusBerkas string // LENGKAP | KURANG | BELUM_DIPERIKSA
 	NoSEP        string
+}
+
+type RIChecklistClaimOption struct {
+	NoSEP         string     `json:"no_sep"`
+	SMFCode       string     `json:"smf_code"`
+	TglPulang     string     `json:"tgl_pulang"`
+	LOSHari       int16      `json:"los_hari"`
+	KelompokKasus string     `json:"kelompok_kasus,omitempty"`
+	IsResume24Jam *bool      `json:"is_resume_24_jam"`
+	ResumeSigned  *time.Time `json:"resume_signed_at"`
+	ChecklistID   *int64     `json:"checklist_id,omitempty"`
 }
 
 // RIDocumentChecklistRecord represents a row in ri_document_checklists (Modul D — Zero-PII).
@@ -245,6 +293,9 @@ type RIDocumentChecklistRecord struct {
 	ID                int64             `json:"id"`
 	NoSEP             string            `json:"no_sep"`
 	SMFCode           string            `json:"smf_code"`
+	TglPulang         string            `json:"tgl_pulang,omitempty"`
+	KelompokKasus     string            `json:"kelompok_kasus,omitempty"`
+	DiperiksaOleh     string            `json:"diperiksa_oleh,omitempty"`
 	TglPeriksa        string            `json:"tgl_periksa"`
 	Tahun             int               `json:"tahun"`
 	Bulan             int               `json:"bulan"`
@@ -394,11 +445,19 @@ type Repository interface {
 	GetUserByID(ctx context.Context, id int64) (*UserRecord, error)
 	UpdateUserLastLogin(ctx context.Context, userID int64, ts time.Time) error
 
+	// User Management (FRM-024 / REG-024)
+	ListUsers(ctx context.Context, filter UserFilter) ([]UserRecord, error)
+	CreateUser(ctx context.Context, input CreateUserInput) (*UserRecord, error)
+	UpdateUser(ctx context.Context, id int64, input UpdateUserInput) (*UserRecord, error)
+	UpdateUserPassword(ctx context.Context, id int64, newHash string) error
+	CountActiveUsersByRole(ctx context.Context, roleCode string) (int, error)
+
 	CreateRefreshToken(ctx context.Context, tok RefreshTokenRecord) (int64, error)
 	GetRefreshTokenByHash(ctx context.Context, tokenHash string) (*RefreshTokenRecord, error)
 	RotateRefreshToken(ctx context.Context, oldID int64, newTok RefreshTokenRecord) (int64, error)
 	RevokeRefreshTokenByHash(ctx context.Context, tokenHash string) error
 	RevokeRefreshTokenFamily(ctx context.Context, familyID string) error
+	RevokeAllUserRefreshTokens(ctx context.Context, userID int64) error
 
 	// Settings & Calendar
 	ListSettings(ctx context.Context) ([]SystemSetting, error)
@@ -483,6 +542,7 @@ type Repository interface {
 
 	// iDRG Coder Toolkit — Modul D: RI Pre-Coding Document Checklists (Zero PII)
 	ListRIDocumentChecklists(ctx context.Context, filter RIChecklistFilter) ([]RIDocumentChecklistRecord, error)
+	SearchRIChecklistClaims(ctx context.Context, filter DashboardFilter, noSEP string) ([]RIChecklistClaimOption, error)
 	GetRIDocumentChecklistByID(ctx context.Context, id int64) (*RIDocumentChecklistRecord, error)
 	UpsertRIDocumentChecklist(ctx context.Context, rec RIDocumentChecklistRecord) (RIDocumentChecklistRecord, error)
 	UpdateRIDocumentChecklist(ctx context.Context, rec RIDocumentChecklistRecord) (RIDocumentChecklistRecord, error)

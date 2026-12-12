@@ -39,16 +39,18 @@ func NewPostgresRepository(pool *db.Pool) *PostgresRepository {
 	return &PostgresRepository{pool: pool}
 }
 
-func (r *PostgresRepository) GetUserByUsername(ctx context.Context, username string) (*UserRecord, error) {
-	const q = `
-		SELECT id, username, full_name, password_hash, role_code, smf_code, kode_koder, is_active, last_login_at
-		FROM users
-		WHERE username = $1
-	`
+const userSelectColumns = `
+	id, username, full_name, employee_code, password_hash, role_code,
+	smf_code, kode_koder, is_active, frm024_ref,
+	last_login_at, last_access_review_at, created_at, updated_at
+`
+
+func scanUserRow(row pgx.Row) (*UserRecord, error) {
 	var u UserRecord
-	err := r.pool.QueryRow(ctx, q, username).Scan(
-		&u.ID, &u.Username, &u.FullName, &u.PasswordHash, &u.RoleCode,
-		&u.SMFCode, &u.KodeKoder, &u.IsActive, &u.LastLoginAt,
+	err := row.Scan(
+		&u.ID, &u.Username, &u.FullName, &u.EmployeeCode, &u.PasswordHash, &u.RoleCode,
+		&u.SMFCode, &u.KodeKoder, &u.IsActive, &u.FRM024Ref,
+		&u.LastLoginAt, &u.LastAccessReviewAt, &u.CreatedAt, &u.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -59,29 +61,130 @@ func (r *PostgresRepository) GetUserByUsername(ctx context.Context, username str
 	return &u, nil
 }
 
+func (r *PostgresRepository) GetUserByUsername(ctx context.Context, username string) (*UserRecord, error) {
+	const q = `SELECT` + userSelectColumns + `FROM users WHERE username = $1`
+	return scanUserRow(r.pool.QueryRow(ctx, q, username))
+}
+
 func (r *PostgresRepository) GetUserByID(ctx context.Context, id int64) (*UserRecord, error) {
-	const q = `
-		SELECT id, username, full_name, password_hash, role_code, smf_code, kode_koder, is_active, last_login_at
-		FROM users
-		WHERE id = $1
-	`
-	var u UserRecord
-	err := r.pool.QueryRow(ctx, q, id).Scan(
-		&u.ID, &u.Username, &u.FullName, &u.PasswordHash, &u.RoleCode,
-		&u.SMFCode, &u.KodeKoder, &u.IsActive, &u.LastLoginAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &u, nil
+	const q = `SELECT` + userSelectColumns + `FROM users WHERE id = $1`
+	return scanUserRow(r.pool.QueryRow(ctx, q, id))
 }
 
 func (r *PostgresRepository) UpdateUserLastLogin(ctx context.Context, userID int64, ts time.Time) error {
 	_, err := r.pool.Exec(ctx, `UPDATE users SET last_login_at = $1, updated_at = NOW() WHERE id = $2`, ts, userID)
 	return err
+}
+
+func (r *PostgresRepository) ListUsers(ctx context.Context, filter UserFilter) ([]UserRecord, error) {
+	var where []string
+	var args []any
+	argIdx := 1
+
+	if s := strings.TrimSpace(filter.Search); s != "" {
+		like := "%" + s + "%"
+		where = append(where, fmt.Sprintf(
+			"(username ILIKE $%d OR full_name ILIKE $%d OR COALESCE(employee_code, '') ILIKE $%d OR COALESCE(frm024_ref, '') ILIKE $%d)",
+			argIdx, argIdx, argIdx, argIdx,
+		))
+		args = append(args, like)
+		argIdx++
+	}
+	if rc := strings.TrimSpace(filter.RoleCode); rc != "" {
+		where = append(where, fmt.Sprintf("role_code = $%d", argIdx))
+		args = append(args, rc)
+		argIdx++
+	}
+	if filter.IsActive != nil {
+		where = append(where, fmt.Sprintf("is_active = $%d", argIdx))
+		args = append(args, *filter.IsActive)
+		argIdx++
+	}
+
+	q := `SELECT` + userSelectColumns + `FROM users`
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += " ORDER BY id ASC"
+
+	rows, err := r.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]UserRecord, 0)
+	for rows.Next() {
+		var u UserRecord
+		if err := rows.Scan(
+			&u.ID, &u.Username, &u.FullName, &u.EmployeeCode, &u.PasswordHash, &u.RoleCode,
+			&u.SMFCode, &u.KodeKoder, &u.IsActive, &u.FRM024Ref,
+			&u.LastLoginAt, &u.LastAccessReviewAt, &u.CreatedAt, &u.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (r *PostgresRepository) CreateUser(ctx context.Context, input CreateUserInput) (*UserRecord, error) {
+	const q = `
+		INSERT INTO users (
+			username, full_name, employee_code, password_hash, role_code,
+			smf_code, kode_koder, is_active, frm024_ref
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		RETURNING` + userSelectColumns
+
+	u, err := scanUserRow(r.pool.QueryRow(ctx, q,
+		input.Username, input.FullName, input.EmployeeCode, input.PasswordHash, input.RoleCode,
+		input.SMFCode, input.KodeKoder, input.IsActive, input.FRM024Ref,
+	))
+	if err != nil {
+		if isPgUniqueViolation(err) {
+			return nil, ErrConflict
+		}
+		return nil, err
+	}
+	return u, nil
+}
+
+func (r *PostgresRepository) UpdateUser(ctx context.Context, id int64, input UpdateUserInput) (*UserRecord, error) {
+	const q = `
+		UPDATE users
+		SET full_name = $1,
+			employee_code = $2,
+			role_code = $3,
+			smf_code = $4,
+			kode_koder = $5,
+			is_active = $6,
+			frm024_ref = $7,
+			last_access_review_at = $8,
+			updated_at = NOW()
+		WHERE id = $9
+		RETURNING` + userSelectColumns
+
+	return scanUserRow(r.pool.QueryRow(ctx, q,
+		input.FullName, input.EmployeeCode, input.RoleCode, input.SMFCode,
+		input.KodeKoder, input.IsActive, input.FRM024Ref, input.LastAccessReviewAt, id,
+	))
+}
+
+func (r *PostgresRepository) UpdateUserPassword(ctx context.Context, id int64, newHash string) error {
+	tag, err := r.pool.Exec(ctx, `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2`, newHash, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (r *PostgresRepository) CountActiveUsersByRole(ctx context.Context, roleCode string) (int, error) {
+	var count int
+	err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE role_code = $1 AND is_active = TRUE`, roleCode).Scan(&count)
+	return count, err
 }
 
 func (r *PostgresRepository) CreateRefreshToken(ctx context.Context, tok RefreshTokenRecord) (int64, error) {
@@ -152,6 +255,11 @@ func (r *PostgresRepository) RevokeRefreshTokenByHash(ctx context.Context, token
 
 func (r *PostgresRepository) RevokeRefreshTokenFamily(ctx context.Context, familyID string) error {
 	_, err := r.pool.Exec(ctx, `UPDATE user_refresh_tokens SET revoked_at = NOW() WHERE token_family_id = $1::uuid AND revoked_at IS NULL`, familyID)
+	return err
+}
+
+func (r *PostgresRepository) RevokeAllUserRefreshTokens(ctx context.Context, userID int64) error {
+	_, err := r.pool.Exec(ctx, `UPDATE user_refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, userID)
 	return err
 }
 
@@ -276,8 +384,10 @@ func (r *PostgresRepository) UpdateClaimFromEKlaim(ctx context.Context, res ekla
 
 const updateClaimFromVKlaimQuery = `
 		UPDATE claims SET
-			status_klaim = $2,
+			status_klaim = $2::varchar,
 			nilai_disetujui = $3,
+			nilai_diajukan = COALESCE($7, nilai_diajukan),
+			pernah_pending_bpjs = pernah_pending_bpjs OR status_klaim = 'PENDING' OR $2::varchar = 'PENDING' OR $8,
 			tgl_verifikasi_bpjs = $4,
 			tarif_inacbg = CASE
 				WHEN eklaim_synced_at IS NULL AND COALESCE(tarif_inacbg, 0) = 0 AND $5 > 0 THEN $5
@@ -296,7 +406,7 @@ const updateClaimFromVKlaimQuery = `
 func (r *PostgresRepository) UpdateClaimFromVKlaim(ctx context.Context, rec vklaim.VKlaimRecord) error {
 	_, err := r.pool.Exec(ctx, updateClaimFromVKlaimQuery,
 		rec.NoSEP, rec.StatusKlaim, rec.NilaiDisetujui, rec.TglVerifikasiBPJS,
-		rec.TarifINACBG, rec.INACBGCode,
+		rec.TarifINACBG, rec.INACBGCode, rec.NilaiDiajukan, rec.PernahPending,
 	)
 	return err
 }
@@ -555,27 +665,48 @@ func buildClaimFilterClause(filter DashboardFilter, tahunCol, bulanCol string) (
 	return " WHERE " + strings.Join(conds, " AND "), args
 }
 
-func (r *PostgresRepository) QueryD01Input(ctx context.Context, filter DashboardFilter) (metrics.D01Input, error) {
+func (r *PostgresRepository) QueryDashboardSummary(ctx context.Context, filter DashboardFilter) (metrics.D01Input, []metrics.D02RawRow, error) {
 	where, args := buildClaimFilterClause(filter, "tahun_pulang", "bulan_pulang")
 	q := `
-		SELECT
-			COALESCE(SUM(total_sep), 0)::BIGINT,
-			COALESCE(SUM(total_sep) FILTER (WHERE status_klaim <> 'BELUM_KIRIM'), 0)::BIGINT,
-			COALESCE(SUM(total_sep) FILTER (WHERE status_klaim = 'PENDING'), 0)::BIGINT,
-			COALESCE(SUM(sum_tarif_inacbg) FILTER (WHERE status_klaim <> 'BELUM_KIRIM'), 0)::BIGINT,
-			COALESCE(SUM(sum_nilai_disetujui), 0)::BIGINT
-		FROM mv_d01_d02_claim_monthly
-	` + where
-
-	var in metrics.D01Input
-	if err := r.pool.QueryRow(ctx, q, args...).Scan(
-		&in.TotalSEP, &in.SubmittedSEP, &in.PendingSEP,
-		&in.TotalTarifDiajukan, &in.TotalNilaiDisetujui,
-	); err != nil {
-		return metrics.D01Input{}, err
+		SELECT tahun_pulang, bulan_pulang, status_klaim,
+		       COUNT(*)::BIGINT,
+		       COALESCE(SUM(COALESCE(NULLIF(tarif_inacbg, 0), nilai_disetujui)), 0)::BIGINT,
+		       COALESCE(SUM(nilai_diajukan), 0)::BIGINT,
+		       COUNT(nilai_diajukan)::BIGINT,
+		       COALESCE(SUM(nilai_disetujui), 0)::BIGINT,
+		       COUNT(*) FILTER (WHERE status_klaim = 'PENDING' OR pernah_pending_bpjs OR EXISTS (
+		           SELECT 1 FROM claim_pendings p WHERE p.no_sep = c.no_sep AND p.tgl_umpan_balik <= CURRENT_DATE
+		       ))::BIGINT,
+		       COUNT(*) FILTER (WHERE jenis_rawat = 'RI')::BIGINT,
+		       COUNT(*) FILTER (WHERE jenis_rawat = 'RI' AND is_resume_24_jam IS NOT NULL)::BIGINT,
+		       COUNT(*) FILTER (WHERE jenis_rawat = 'RI' AND is_resume_24_jam IS TRUE)::BIGINT
+		FROM claims c
+	` + where + `
+		GROUP BY tahun_pulang, bulan_pulang, status_klaim
+		ORDER BY tahun_pulang, bulan_pulang, status_klaim
+	`
+	rows, err := r.pool.Query(ctx, q, args...)
+	if err != nil {
+		return metrics.D01Input{}, nil, err
 	}
+	defer rows.Close()
 
-	// Query coding accuracy from mv_d05_coding_accuracy (ignores jenis_rawat)
+	var out []metrics.D02RawRow
+	for rows.Next() {
+		var row metrics.D02RawRow
+		if err := rows.Scan(&row.Tahun, &row.Bulan, &row.StatusKlaim, &row.Count, &row.Nominal,
+			&row.SubmittedNominal, &row.SubmittedAmountCount, &row.ApprovedNominal, &row.EverPendingCount,
+			&row.InpatientCount, &row.ResumeEligible, &row.ResumeOnTime); err != nil {
+			return metrics.D01Input{}, nil, err
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return metrics.D01Input{}, nil, err
+	}
+	in := metrics.AggregateD01Claims(out)
+
+	// Audit samples have no rawat field. Match only the period and SMF.
 	auditFilter := DashboardFilter{Tahun: filter.Tahun, Bulan: filter.Bulan, SMFCode: filter.SMFCode}
 	auditWhere, auditArgs := buildClaimFilterClause(auditFilter, "tahun", "bulan")
 	auditQ := `
@@ -583,38 +714,9 @@ func (r *PostgresRepository) QueryD01Input(ctx context.Context, filter Dashboard
 		FROM mv_d05_coding_accuracy
 	` + auditWhere
 	if err := r.pool.QueryRow(ctx, auditQ, auditArgs...).Scan(&in.AuditSampel, &in.AuditBenar); err != nil {
-		return metrics.D01Input{}, err
+		return metrics.D01Input{}, nil, err
 	}
-
-	return in, nil
-}
-
-func (r *PostgresRepository) QueryD02Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D02RawRow, error) {
-	where, args := buildClaimFilterClause(filter, "tahun_pulang", "bulan_pulang")
-	q := `
-		SELECT tahun_pulang, bulan_pulang, status_klaim,
-		       COALESCE(SUM(total_sep), 0)::BIGINT,
-		       COALESCE(SUM(sum_tarif_inacbg), 0)::BIGINT
-		FROM mv_d01_d02_claim_monthly
-	` + where + `
-		GROUP BY tahun_pulang, bulan_pulang, status_klaim
-		ORDER BY tahun_pulang, bulan_pulang, status_klaim
-	`
-	rows, err := r.pool.Query(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []metrics.D02RawRow
-	for rows.Next() {
-		var row metrics.D02RawRow
-		if err := rows.Scan(&row.Tahun, &row.Bulan, &row.StatusKlaim, &row.Count, &row.Nominal); err != nil {
-			return nil, err
-		}
-		out = append(out, row)
-	}
-	return out, rows.Err()
+	return in, out, nil
 }
 
 func (r *PostgresRepository) QueryD09Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D09GroupInput, error) {

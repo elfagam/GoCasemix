@@ -26,6 +26,7 @@ type memClaim struct {
 	BiayaRiilRS       int64
 	LOSHari           int16
 	IsResume24Jam     *bool
+	ResumeSignedAt    *time.Time
 	IsReadmisi30Hari  bool
 	SIMRSUpdatedAt    time.Time
 	KodeKoder         string
@@ -49,31 +50,32 @@ type memClaim struct {
 // MemoryRepository provides a clean, thread-safe in-memory Repository fallback
 // for local development and automated testing when DATABASE_URL is not configured.
 type MemoryRepository struct {
-	mu              sync.RWMutex
-	users           map[int64]*UserRecord
-	usersByName     map[string]*UserRecord
-	refreshTokens   map[string]*RefreshTokenRecord // keyed by token_hash
-	nextTokID       int64
-	settings        map[string]SystemSetting
-	masterLists     []MasterListRecord
-	publicHolidays  []time.Time
-	d04Snapshots    map[d04SnapshotScope]D04Snapshot
-	claims          map[string]*memClaim
-	pendings        []ClaimPendingRecord
-	disputes        []ClaimDisputeRecord
-	dpjpQueries     []DPJPQueryRecord
+	mu               sync.RWMutex
+	users            map[int64]*UserRecord
+	usersByName      map[string]*UserRecord
+	nextUserID       int64
+	refreshTokens    map[string]*RefreshTokenRecord // keyed by token_hash
+	nextTokID        int64
+	settings         map[string]SystemSetting
+	masterLists      []MasterListRecord
+	publicHolidays   []time.Time
+	d04Snapshots     map[d04SnapshotScope]D04Snapshot
+	claims           map[string]*memClaim
+	pendings         []ClaimPendingRecord
+	disputes         []ClaimDisputeRecord
+	dpjpQueries      []DPJPQueryRecord
 	codingAudits     []CodingAuditRecord
 	codingSelfAudits []CodingSelfAuditRecord
 	riDocChecklists  []RIDocumentChecklistRecord
 	idrgParallels    []IDRGParallelRecord
-	reconciliations []ReconciliationRecord
-	auditFindings   []AuditFindingRecord
-	coderWorkloads  []CoderWorkloadRecord
-	nextOpID        int64
-	checkpoints     map[string]worker.Checkpoint
-	syncLogs        []worker.SyncLog
-	auditLogs       []middleware.AuditEntry
-	mvRefreshes     int
+	reconciliations  []ReconciliationRecord
+	auditFindings    []AuditFindingRecord
+	coderWorkloads   []CoderWorkloadRecord
+	nextOpID         int64
+	checkpoints      map[string]worker.Checkpoint
+	syncLogs         []worker.SyncLog
+	auditLogs        []middleware.AuditEntry
+	mvRefreshes      int
 }
 
 // NewMemoryRepository initializes an in-memory repository with default dev users,
@@ -113,8 +115,13 @@ func (r *MemoryRepository) seedDefaults() {
 	}
 	for i := range seedUsers {
 		u := seedUsers[i]
+		u.CreatedAt = now
+		u.UpdatedAt = now
 		r.users[u.ID] = &u
 		r.usersByName[u.Username] = &u
+		if u.ID >= r.nextUserID {
+			r.nextUserID = u.ID + 1
+		}
 	}
 
 	defaultSettings := []SystemSetting{
@@ -226,6 +233,35 @@ func (r *MemoryRepository) seedDefaults() {
 	r.seedWave3Defaults(now)
 }
 
+func cloneUserRecord(u *UserRecord) UserRecord {
+	cp := *u
+	if u.EmployeeCode != nil {
+		v := *u.EmployeeCode
+		cp.EmployeeCode = &v
+	}
+	if u.SMFCode != nil {
+		v := *u.SMFCode
+		cp.SMFCode = &v
+	}
+	if u.KodeKoder != nil {
+		v := *u.KodeKoder
+		cp.KodeKoder = &v
+	}
+	if u.FRM024Ref != nil {
+		v := *u.FRM024Ref
+		cp.FRM024Ref = &v
+	}
+	if u.LastLoginAt != nil {
+		v := *u.LastLoginAt
+		cp.LastLoginAt = &v
+	}
+	if u.LastAccessReviewAt != nil {
+		v := *u.LastAccessReviewAt
+		cp.LastAccessReviewAt = &v
+	}
+	return cp
+}
+
 func (r *MemoryRepository) GetUserByUsername(_ context.Context, username string) (*UserRecord, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -233,7 +269,7 @@ func (r *MemoryRepository) GetUserByUsername(_ context.Context, username string)
 	if !ok {
 		return nil, ErrNotFound
 	}
-	cp := *u
+	cp := cloneUserRecord(u)
 	return &cp, nil
 }
 
@@ -244,7 +280,7 @@ func (r *MemoryRepository) GetUserByID(_ context.Context, id int64) (*UserRecord
 	if !ok {
 		return nil, ErrNotFound
 	}
-	cp := *u
+	cp := cloneUserRecord(u)
 	return &cp, nil
 }
 
@@ -252,9 +288,163 @@ func (r *MemoryRepository) UpdateUserLastLogin(_ context.Context, userID int64, 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if u, ok := r.users[userID]; ok {
-		u.LastLoginAt = &ts
+		t := ts
+		u.LastLoginAt = &t
+		u.UpdatedAt = time.Now().UTC()
 	}
 	return nil
+}
+
+func (r *MemoryRepository) ListUsers(_ context.Context, filter UserFilter) ([]UserRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	search := strings.ToLower(strings.TrimSpace(filter.Search))
+	roleCode := strings.TrimSpace(filter.RoleCode)
+
+	out := make([]UserRecord, 0, len(r.users))
+	for _, u := range r.users {
+		if roleCode != "" && u.RoleCode != roleCode {
+			continue
+		}
+		if filter.IsActive != nil && u.IsActive != *filter.IsActive {
+			continue
+		}
+		if search != "" {
+			emp := ""
+			if u.EmployeeCode != nil {
+				emp = *u.EmployeeCode
+			}
+			ref := ""
+			if u.FRM024Ref != nil {
+				ref = *u.FRM024Ref
+			}
+			if !strings.Contains(strings.ToLower(u.Username), search) &&
+				!strings.Contains(strings.ToLower(u.FullName), search) &&
+				!strings.Contains(strings.ToLower(emp), search) &&
+				!strings.Contains(strings.ToLower(ref), search) {
+				continue
+			}
+		}
+		out = append(out, cloneUserRecord(u))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+func (r *MemoryRepository) CreateUser(_ context.Context, input CreateUserInput) (*UserRecord, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if _, exists := r.usersByName[input.Username]; exists {
+		return nil, ErrConflict
+	}
+	for existingName := range r.usersByName {
+		if strings.EqualFold(existingName, input.Username) {
+			return nil, ErrConflict
+		}
+	}
+
+	now := time.Now().UTC()
+	if r.nextUserID <= 0 {
+		r.nextUserID = 1
+	}
+	u := &UserRecord{
+		ID:           r.nextUserID,
+		Username:     input.Username,
+		FullName:     input.FullName,
+		EmployeeCode: input.EmployeeCode,
+		PasswordHash: input.PasswordHash,
+		RoleCode:     input.RoleCode,
+		SMFCode:      input.SMFCode,
+		KodeKoder:    input.KodeKoder,
+		IsActive:     input.IsActive,
+		FRM024Ref:    input.FRM024Ref,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	r.nextUserID++
+	stored := cloneUserRecord(u)
+	r.users[stored.ID] = &stored
+	r.usersByName[stored.Username] = &stored
+
+	cp := cloneUserRecord(&stored)
+	return &cp, nil
+}
+
+func (r *MemoryRepository) UpdateUser(_ context.Context, id int64, input UpdateUserInput) (*UserRecord, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	u, ok := r.users[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	u.FullName = input.FullName
+	if input.EmployeeCode != nil {
+		v := *input.EmployeeCode
+		u.EmployeeCode = &v
+	} else {
+		u.EmployeeCode = nil
+	}
+	u.RoleCode = input.RoleCode
+	if input.SMFCode != nil {
+		v := *input.SMFCode
+		u.SMFCode = &v
+	} else {
+		u.SMFCode = nil
+	}
+	if input.KodeKoder != nil {
+		v := *input.KodeKoder
+		u.KodeKoder = &v
+	} else {
+		u.KodeKoder = nil
+	}
+	u.IsActive = input.IsActive
+	if input.FRM024Ref != nil {
+		v := *input.FRM024Ref
+		u.FRM024Ref = &v
+	} else {
+		u.FRM024Ref = nil
+	}
+	if input.LastAccessReviewAt != nil {
+		v := *input.LastAccessReviewAt
+		u.LastAccessReviewAt = &v
+	} else {
+		u.LastAccessReviewAt = nil
+	}
+	u.UpdatedAt = time.Now().UTC()
+
+	cp := cloneUserRecord(u)
+	return &cp, nil
+}
+
+func (r *MemoryRepository) UpdateUserPassword(_ context.Context, id int64, newHash string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	u, ok := r.users[id]
+	if !ok {
+		return ErrNotFound
+	}
+	u.PasswordHash = newHash
+	u.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+func (r *MemoryRepository) CountActiveUsersByRole(_ context.Context, roleCode string) (int, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	count := 0
+	for _, u := range r.users {
+		if u.RoleCode == roleCode && u.IsActive {
+			count++
+		}
+	}
+	return count, nil
 }
 
 func (r *MemoryRepository) CreateRefreshToken(_ context.Context, tok RefreshTokenRecord) (int64, error) {
@@ -319,6 +509,18 @@ func (r *MemoryRepository) RevokeRefreshTokenFamily(_ context.Context, familyID 
 	return nil
 }
 
+func (r *MemoryRepository) RevokeAllUserRefreshTokens(_ context.Context, userID int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().UTC()
+	for _, rec := range r.refreshTokens {
+		if rec.UserID == userID && rec.RevokedAt == nil {
+			rec.RevokedAt = &now
+		}
+	}
+	return nil
+}
+
 func (r *MemoryRepository) InsertAuditLog(_ context.Context, entry middleware.AuditEntry) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -356,6 +558,7 @@ func (r *MemoryRepository) UpsertClaimFromSIMRS(_ context.Context, ep simrs.SIMR
 	c.BiayaRiilRS = ep.BiayaRiilRS
 	c.LOSHari = ep.LOSHari
 	c.IsResume24Jam = ep.IsResume24Jam
+	c.ResumeSignedAt = ep.ResumeSignedAt
 	c.IsReadmisi30Hari = ep.IsReadmisi30Hari
 	c.SIMRSUpdatedAt = ep.SIMRSUpdatedAt
 	return nil

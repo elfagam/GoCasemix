@@ -2,7 +2,9 @@ package handler
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,13 +15,19 @@ import (
 
 // AuthHandler handles standalone authentication endpoints (/api/v1/auth/*).
 type AuthHandler struct {
-	repo       repository.Repository
-	tokens     *auth.TokenManager
-	enableIDRG bool
+	repo        repository.Repository
+	tokens      *auth.TokenManager
+	enableIDRG  bool
+	rateLimiter *middleware.LoginRateLimiter
 }
 
 func NewAuthHandler(repo repository.Repository, tokens *auth.TokenManager, enableIDRG bool) *AuthHandler {
-	return &AuthHandler{repo: repo, tokens: tokens, enableIDRG: enableIDRG}
+	return &AuthHandler{
+		repo:        repo,
+		tokens:      tokens,
+		enableIDRG:  enableIDRG,
+		rateLimiter: middleware.NewLoginRateLimiter(middleware.DefaultLoginMaxAttempts, middleware.DefaultLoginWindow),
+	}
 }
 
 type loginRequest struct {
@@ -39,17 +47,34 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	limitKey := middleware.LoginRateLimitKey(middleware.ClientIP(r), username)
+	if allowed, retryAfter := h.rateLimiter.Allow(limitKey); !allowed {
+		retrySec := int(math.Ceil(retryAfter.Seconds()))
+		if retrySec < 1 {
+			retrySec = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(retrySec))
+		writeError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Terlalu banyak percobaan login gagal. Silakan coba lagi beberapa saat lagi.", map[string]any{
+			"retry_after_seconds": retrySec,
+		})
+		return
+	}
+
 	userRec, err := h.repo.GetUserByUsername(r.Context(), username)
 	if err != nil || !userRec.IsActive {
+		h.rateLimiter.RecordFailure(limitKey)
 		writeError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Username atau password salah.", nil)
 		return
 	}
 
 	ok, err := auth.VerifyPassword(req.Password, userRec.PasswordHash)
 	if err != nil || !ok {
+		h.rateLimiter.RecordFailure(limitKey)
 		writeError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Username atau password salah.", nil)
 		return
 	}
+
+	h.rateLimiter.Reset(limitKey)
 
 	authUser := auth.AuthUser{
 		UserID:    userRec.ID,
@@ -217,4 +242,70 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 		"permissions": auth.PermissionsForRole(user.Role),
 		"enable_idrg": h.enableIDRG,
 	}, h.enableIDRG, scope)
+}
+
+type changePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	actor, ok := middleware.AuthUserFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Autentikasi diperlukan.", nil)
+		return
+	}
+
+	var req changePasswordRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Payload ganti password tidak valid.", nil)
+		return
+	}
+	if req.CurrentPassword == "" || req.NewPassword == "" {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Password saat ini dan password baru wajib diisi.", nil)
+		return
+	}
+
+	userRec, err := h.repo.GetUserByID(r.Context(), actor.UserID)
+	if err != nil || !userRec.IsActive {
+		writeError(w, http.StatusUnauthorized, "USER_INACTIVE", "Akun tidak ditemukan atau tidak aktif.", nil)
+		return
+	}
+
+	matched, err := auth.VerifyPassword(req.CurrentPassword, userRec.PasswordHash)
+	if err != nil || !matched {
+		writeError(w, http.StatusUnauthorized, "INVALID_CURRENT_PASSWORD", "Password saat ini tidak sesuai.", nil)
+		return
+	}
+
+	if err := auth.ValidatePasswordPolicy(req.NewPassword); err != nil {
+		writeError(w, http.StatusBadRequest, "WEAK_PASSWORD", err.Error(), nil)
+		return
+	}
+
+	if req.CurrentPassword == req.NewPassword {
+		writeError(w, http.StatusBadRequest, "SAME_PASSWORD", "Password baru tidak boleh sama dengan password saat ini.", nil)
+		return
+	}
+
+	newHash, err := auth.HashPassword(req.NewPassword)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "HASH_ERROR", "Gagal memproses password baru.", nil)
+		return
+	}
+
+	if err := h.repo.UpdateUserPassword(r.Context(), userRec.ID, newHash); err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Gagal memperbarui password.", nil)
+		return
+	}
+	_ = h.repo.RevokeAllUserRefreshTokens(r.Context(), userRec.ID)
+
+	middleware.RecordAudit(r.Context(), h.repo, r, "CHANGE_PASSWORD", "users", userRec.Username, nil, map[string]any{
+		"user_id":                userRec.ID,
+		"revoked_refresh_tokens": true,
+	}, "")
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "password_changed",
+	}, h.enableIDRG, "")
 }
