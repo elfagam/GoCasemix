@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import type { EChartsCoreOption } from 'echarts'
-import { AlertCircle, CheckCircle2, Info, Plus, RefreshCw, X } from 'lucide-vue-next'
+import { AlertCircle, BookOpen, CheckCircle2, Info, Plus, RefreshCw, X } from 'lucide-vue-next'
 import BaseChart from '@/components/BaseChart.vue'
 import FilterBar from '@/components/FilterBar.vue'
+import IdrgQuickRefDrawer from '@/components/IdrgQuickRefDrawer.vue'
 import KpiCard from '@/components/KpiCard.vue'
 import NarrativeCard from '@/components/NarrativeCard.vue'
 import {
@@ -67,6 +68,7 @@ const parallelCases = ref<IDRGParallelCase[]>([])
 
 const showAuditModal = ref(false)
 const showParallelModal = ref(false)
+const showQuickRefDrawer = ref(false)
 const submitting = ref(false)
 const formError = ref<string | null>(null)
 
@@ -598,12 +600,22 @@ async function submitCreateParallel(): Promise<void> {
           </p>
         </div>
       </div>
-      <span
-        class="badge-pill text-[11px] font-semibold"
-        :class="enableIdrg ? 'bg-clinical-50 text-clinical-700' : 'bg-amber-100 text-amber-800'"
-      >
-        {{ isIdrgFallback ? 'INACTIVE_FALLBACK' : 'IDRG_SIMULATION' }}
-      </span>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          class="no-print inline-flex items-center gap-1.5 rounded-lg border border-clinical-200 bg-white px-3 py-1.5 text-xs font-semibold text-clinical-700 shadow-sm transition-colors hover:bg-clinical-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-clinical-500"
+          @click="showQuickRefDrawer = true"
+        >
+          <BookOpen class="h-3.5 w-3.5" />
+          Referensi INA-CBG vs iDRG
+        </button>
+        <span
+          class="badge-pill text-[11px] font-semibold"
+          :class="enableIdrg ? 'bg-clinical-50 text-clinical-700' : 'bg-amber-100 text-amber-800'"
+        >
+          {{ isIdrgFallback ? 'INACTIVE_FALLBACK' : 'IDRG_SIMULATION' }}
+        </span>
+      </div>
     </section>
 
     <!-- Jawaban Singkat -->
@@ -1143,5 +1155,11 @@ async function submitCreateParallel(): Promise<void> {
         </form>
       </div>
     </div>
+
+    <!-- Slide-over Drawer: Referensi Cepat INA-CBG vs iDRG (Modul E) -->
+    <IdrgQuickRefDrawer
+      :open="showQuickRefDrawer"
+      @close="showQuickRefDrawer = false"
+    />
   </div>
 </template>

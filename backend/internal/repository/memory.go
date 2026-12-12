@@ -17,58 +17,61 @@ import (
 )
 
 type memClaim struct {
-	NoSEP                   string
-	TglPulang               time.Time
-	JenisRawat              string
-	SMFCode                 string
-	KelasRawat              string
-	KodeDPJP                string
-	BiayaRiilRS             int64
-	LOSHari                 int16
-	IsResume24Jam           *bool
-	IsReadmisi30Hari        bool
-	SIMRSUpdatedAt          time.Time
-	KodeKoder               string
-	KelompokKasus           string
-	INACBGCode              string
-	SeverityINACBG          string
-	TarifINACBG             int64
-	TglKirimKlaim           *time.Time
-	EKlaimSyncedAt          *time.Time
-	IDRGCode                *string
-	SeverityIDRG            *string
-	TarifIDRGSimulasi       *int64
-	StatusKlaim             string
-	NilaiDisetujui          int64
-	TglVerifikasiBPJS       *time.Time
-	VKlaimSyncedAt          *time.Time
+	NoSEP             string
+	TglPulang         time.Time
+	JenisRawat        string
+	SMFCode           string
+	KelasRawat        string
+	KodeDPJP          string
+	BiayaRiilRS       int64
+	LOSHari           int16
+	IsResume24Jam     *bool
+	IsReadmisi30Hari  bool
+	SIMRSUpdatedAt    time.Time
+	KodeKoder         string
+	KelompokKasus     string
+	INACBGCode        string
+	SeverityINACBG    string
+	TarifINACBG       int64
+	TglKirimKlaim     *time.Time
+	EKlaimSyncedAt    *time.Time
+	IDRGCode          *string
+	SeverityIDRG      *string
+	TarifIDRGSimulasi *int64
+	StatusKlaim       string
+	NilaiDiajukan     int64
+	PernahPendingBPJS bool
+	NilaiDisetujui    int64
+	TglVerifikasiBPJS *time.Time
+	VKlaimSyncedAt    *time.Time
 }
 
 // MemoryRepository provides a clean, thread-safe in-memory Repository fallback
 // for local development and automated testing when DATABASE_URL is not configured.
 type MemoryRepository struct {
-	mu             sync.RWMutex
-	users          map[int64]*UserRecord
-	usersByName    map[string]*UserRecord
-	refreshTokens  map[string]*RefreshTokenRecord // keyed by token_hash
-	nextTokID      int64
-	settings       map[string]SystemSetting
-	masterLists    []MasterListRecord
-	publicHolidays []time.Time
-	claims         map[string]*memClaim
-	pendings       []ClaimPendingRecord
-	disputes       []ClaimDisputeRecord
-	dpjpQueries    []DPJPQueryRecord
+	mu              sync.RWMutex
+	users           map[int64]*UserRecord
+	usersByName     map[string]*UserRecord
+	refreshTokens   map[string]*RefreshTokenRecord // keyed by token_hash
+	nextTokID       int64
+	settings        map[string]SystemSetting
+	masterLists     []MasterListRecord
+	publicHolidays  []time.Time
+	d04Snapshots    map[d04SnapshotScope]D04Snapshot
+	claims          map[string]*memClaim
+	pendings        []ClaimPendingRecord
+	disputes        []ClaimDisputeRecord
+	dpjpQueries     []DPJPQueryRecord
 	codingAudits    []CodingAuditRecord
 	idrgParallels   []IDRGParallelRecord
 	reconciliations []ReconciliationRecord
 	auditFindings   []AuditFindingRecord
 	coderWorkloads  []CoderWorkloadRecord
 	nextOpID        int64
-	checkpoints    map[string]worker.Checkpoint
-	syncLogs       []worker.SyncLog
-	auditLogs      []middleware.AuditEntry
-	mvRefreshes    int
+	checkpoints     map[string]worker.Checkpoint
+	syncLogs        []worker.SyncLog
+	auditLogs       []middleware.AuditEntry
+	mvRefreshes     int
 }
 
 // NewMemoryRepository initializes an in-memory repository with default dev users,
@@ -128,6 +131,9 @@ func (r *MemoryRepository) seedDefaults() {
 		{Key: "payment_due_days_after_ba", Value: "15", ValueType: "INT", Category: "SLA", Description: "Jangka waktu pembayaran pasca BA (15 hari kalender)", UpdatedAt: now},
 		{Key: "early_warning_days", Value: "14", ValueType: "INT", Category: "SLA", Description: "Hari peringatan dini temuan mendekati tenggat (14 hari kalender)", UpdatedAt: now},
 		{Key: "enable_idrg", Value: "false", ValueType: "BOOL", Category: "FEATURE_FLAG", Description: "Override runtime feature flag iDRG", UpdatedAt: now},
+		{Key: "idrg_guideline_version", Value: "Pedoman Koding iDRG RS v1.0 (Adaptasi Kemenkes)", ValueType: "STRING", Category: "IDRG_REF", Description: "Versi pedoman koding iDRG RS yang berlaku saat ini (Modul E)", UpdatedAt: now},
+		{Key: "idrg_guideline_updated_at", Value: "2026-01-01", ValueType: "STRING", Category: "IDRG_REF", Description: "Tanggal pembaruan terakhir pedoman koding iDRG RS", UpdatedAt: now},
+		{Key: "idrg_guideline_notes", Value: "Gunakan Kamus IM & kesepakatan komite medik RS sebagai acuan harian.", ValueType: "STRING", Category: "IDRG_REF", Description: "Catatan singkat kebijakan koding iDRG internal RS", UpdatedAt: now},
 	}
 	for _, s := range defaultSettings {
 		r.settings[s.Key] = s
@@ -157,6 +163,26 @@ func (r *MemoryRepository) seedDefaults() {
 		{ListType: "SMF", Code: "REHAB_MEDIK", Label: "SMF Rehabilitasi Medik", SortOrder: 210, IsActive: true},
 		{ListType: "SMF", Code: "UROLOGI", Label: "SMF Urologi", SortOrder: 220, IsActive: true},
 		{ListType: "SMF", Code: "UMUM", Label: "SMF Umum / Lainnya", SortOrder: 230, IsActive: true},
+		{ListType: "UNIT_ASAL", Code: "IGD", Label: "Instalasi Gawat Darurat", SortOrder: 10, IsActive: true},
+		{ListType: "UNIT_ASAL", Code: "RAWAT_INAP", Label: "Instalasi Rawat Inap", SortOrder: 20, IsActive: true},
+		{ListType: "UNIT_ASAL", Code: "RAWAT_JALAN", Label: "Instalasi Rawat Jalan", SortOrder: 30, IsActive: true},
+		{ListType: "UNIT_ASAL", Code: "OK", Label: "Instalasi Bedah Sentral", SortOrder: 40, IsActive: true},
+		{ListType: "UNIT_ASAL", Code: "ICU", Label: "ICU / NICU / PICU", SortOrder: 50, IsActive: true},
+		{ListType: "UNIT_ASAL", Code: "PENUNJANG", Label: "Laboratorium & Radiologi", SortOrder: 60, IsActive: true},
+		{ListType: "UNIT_ASAL", Code: "CASEMIX", Label: "Unit Casemix / Koder", SortOrder: 70, IsActive: true},
+		{ListType: "JENIS_PENDING", Code: "KEKURANGAN_DOKUMEN", Label: "Kekurangan Dokumen / Berkas", SortOrder: 10, IsActive: true},
+		{ListType: "JENIS_PENDING", Code: "DIAGNOSIS", Label: "Ketidaksesuaian Diagnosis (DU/DS)", SortOrder: 20, IsActive: true},
+		{ListType: "JENIS_PENDING", Code: "PROSEDUR", Label: "Ketidaksesuaian Prosedur / Tindakan", SortOrder: 30, IsActive: true},
+		{ListType: "JENIS_PENDING", Code: "ADMINISTRASI", Label: "Administrasi / SEP / Eligibilitas", SortOrder: 40, IsActive: true},
+		{ListType: "JENIS_PENDING", Code: "BEDA_TAFSIR", Label: "Beda Tafsir Klinis / Aturan Koding", SortOrder: 50, IsActive: true},
+		{ListType: "SUMBER_PENYEBAB", Code: "INTERNAL", Label: "Internal Rumah Sakit", SortOrder: 10, IsActive: true},
+		{ListType: "SUMBER_PENYEBAB", Code: "EKSTERNAL", Label: "Eksternal (BPJS / Regulasi / Pasien)", SortOrder: 20, IsActive: true},
+		{ListType: "TITIK_PENCEGAHAN", Code: "CEK_KELENGKAPAN_BERKAS", Label: "Cek Kelengkapan Berkas Pre-Koding", SortOrder: 10, IsActive: true},
+		{ListType: "TITIK_PENCEGAHAN", Code: "PEMILIHAN_DIAGNOSIS", Label: "Pemilihan Diagnosis Utama & Sekunder", SortOrder: 20, IsActive: true},
+		{ListType: "TITIK_PENCEGAHAN", Code: "QUERY_DPJP", Label: "Klarifikasi / Query DPJP Netral", SortOrder: 30, IsActive: true},
+		{ListType: "TITIK_PENCEGAHAN", Code: "KESEPAKATAN_TIM", Label: "Kesepakatan Tim Casemix & Komite Medik", SortOrder: 40, IsActive: true},
+		{ListType: "TITIK_PENCEGAHAN", Code: "INPUT_SISTEM", Label: "Ketelitian Input Sistem / E-Klaim", SortOrder: 50, IsActive: true},
+		{ListType: "TITIK_PENCEGAHAN", Code: "LAINNYA", Label: "Titik Pencegahan Lainnya", SortOrder: 60, IsActive: true},
 	}
 
 	for _, wn := range []string{worker.WorkerASIMRS, worker.WorkerBEKlaim, worker.WorkerCVKlaim} {
@@ -173,21 +199,21 @@ func (r *MemoryRepository) seedDefaults() {
 			JenisRawat: "RI", SMFCode: "PENYAKIT_DALAM", KelasRawat: "KELAS_2", KodeDPJP: "DPJP-PD-01",
 			BiayaRiilRS: 7200000, LOSHari: 5, IsResume24Jam: &tTrue, IsReadmisi30Hari: false,
 			KelompokKasus: "Infeksi & Penyakit Dalam", TarifINACBG: 8500000, TglKirimKlaim: &sent,
-			StatusKlaim: "LAYAK", NilaiDisetujui: 8500000, SIMRSUpdatedAt: now,
+			StatusKlaim: "LAYAK", NilaiDiajukan: 8700000, NilaiDisetujui: 8500000, SIMRSUpdatedAt: now,
 		},
 		{
 			NoSEP: "1801R0010127V000002", TglPulang: time.Date(y, 1, 12, 0, 0, 0, 0, time.UTC),
 			JenisRawat: "RI", SMFCode: "BEDAH", KelasRawat: "KELAS_1", KodeDPJP: "DPJP-BD-01",
 			BiayaRiilRS: 15000000, LOSHari: 12, IsResume24Jam: &tFalse, IsReadmisi30Hari: true,
 			KelompokKasus: "Prosedur Bedah Mayor", TarifINACBG: 12000000, TglKirimKlaim: &sent,
-			StatusKlaim: "PENDING", NilaiDisetujui: 0, SIMRSUpdatedAt: now,
+			StatusKlaim: "PENDING", NilaiDiajukan: 12000000, NilaiDisetujui: 0, SIMRSUpdatedAt: now,
 		},
 		{
 			NoSEP: "1801R0010127V000003", TglPulang: time.Date(y, 2, 5, 0, 0, 0, 0, time.UTC),
 			JenisRawat: "RI", SMFCode: "ANAK", KelasRawat: "KELAS_3", KodeDPJP: "DPJP-AN-01",
 			BiayaRiilRS: 4100000, LOSHari: 4, IsResume24Jam: &tTrue, IsReadmisi30Hari: false,
 			KelompokKasus: "Pediatri Infeksi", TarifINACBG: 4800000, TglKirimKlaim: &sent,
-			StatusKlaim: "LAYAK", NilaiDisetujui: 4800000, SIMRSUpdatedAt: now,
+			StatusKlaim: "LAYAK", NilaiDiajukan: 4900000, NilaiDisetujui: 4800000, SIMRSUpdatedAt: now,
 		},
 	}
 	for _, c := range sampleClaims {
@@ -382,7 +408,11 @@ func (r *MemoryRepository) UpdateClaimFromVKlaim(_ context.Context, rec vklaim.V
 	if !ok {
 		return nil
 	}
+	c.PernahPendingBPJS = c.PernahPendingBPJS || c.StatusKlaim == "PENDING" || rec.StatusKlaim == "PENDING" || rec.PernahPending
 	c.StatusKlaim = rec.StatusKlaim
+	if rec.NilaiDiajukan != nil {
+		c.NilaiDiajukan = *rec.NilaiDiajukan
+	}
 	c.NilaiDisetujui = rec.NilaiDisetujui
 	c.TglVerifikasiBPJS = rec.TglVerifikasiBPJS
 	if c.EKlaimSyncedAt == nil && c.TarifINACBG == 0 && rec.TarifINACBG > 0 {
@@ -538,24 +568,44 @@ func matchesClaimFilter(c *memClaim, f DashboardFilter) bool {
 	return true
 }
 
-func (r *MemoryRepository) QueryD01Input(_ context.Context, filter DashboardFilter) (metrics.D01Input, error) {
+func (r *MemoryRepository) QueryDashboardSummary(_ context.Context, filter DashboardFilter) (metrics.D01Input, []metrics.D02RawRow, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	var in metrics.D01Input
+	today := time.Now().Format(time.DateOnly)
+	registered := make(map[string]bool)
+	for _, p := range r.pendings {
+		if p.TglUmpanBalik <= today {
+			registered[p.NoSEP] = true
+		}
+	}
+	var rows []metrics.D02RawRow
 	for _, c := range r.claims {
 		if !matchesClaimFilter(c, filter) {
 			continue
 		}
-		in.TotalSEP++
-		if c.StatusKlaim != "BELUM_KIRIM" {
-			in.SubmittedSEP++
-			in.TotalTarifDiajukan += effectiveTarifINACBG(c)
+		row := metrics.D02RawRow{
+			Tahun: c.TglPulang.Year(), Bulan: int(c.TglPulang.Month()), StatusKlaim: c.StatusKlaim, Count: 1,
+			Nominal: effectiveTarifINACBG(c), SubmittedNominal: c.NilaiDiajukan, ApprovedNominal: c.NilaiDisetujui,
 		}
-		if c.StatusKlaim == "PENDING" {
-			in.PendingSEP++
+		if c.NilaiDiajukan > 0 {
+			row.SubmittedAmountCount = 1
 		}
-		in.TotalNilaiDisetujui += c.NilaiDisetujui
+		if c.StatusKlaim == "PENDING" || c.PernahPendingBPJS || registered[c.NoSEP] {
+			row.EverPendingCount = 1
+		}
+		if c.JenisRawat == "RI" {
+			row.InpatientCount = 1
+			if c.IsResume24Jam != nil {
+				row.ResumeEligible = 1
+				if *c.IsResume24Jam {
+					row.ResumeOnTime = 1
+				}
+			}
+		}
+		rows = append(rows, row)
 	}
+
+	in := metrics.AggregateD01Claims(rows)
 	for _, a := range r.codingAudits {
 		if filter.Tahun > 0 && a.Tahun != filter.Tahun {
 			continue
@@ -569,26 +619,7 @@ func (r *MemoryRepository) QueryD01Input(_ context.Context, filter DashboardFilt
 		in.AuditSampel += int64(a.Sampel)
 		in.AuditBenar += int64(a.Benar)
 	}
-	return in, nil
-}
-
-func (r *MemoryRepository) QueryD02Rows(_ context.Context, filter DashboardFilter) ([]metrics.D02RawRow, error) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	var out []metrics.D02RawRow
-	for _, c := range r.claims {
-		if !matchesClaimFilter(c, filter) {
-			continue
-		}
-		out = append(out, metrics.D02RawRow{
-			Tahun:       c.TglPulang.Year(),
-			Bulan:       int(c.TglPulang.Month()),
-			StatusKlaim: c.StatusKlaim,
-			Count:       1,
-			Nominal:     effectiveTarifINACBG(c),
-		})
-	}
-	return out, nil
+	return in, rows, nil
 }
 
 func (r *MemoryRepository) QueryD09Rows(_ context.Context, filter DashboardFilter) ([]metrics.D09GroupInput, error) {

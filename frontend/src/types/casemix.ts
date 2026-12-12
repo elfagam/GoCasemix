@@ -159,6 +159,9 @@ export interface SystemSettingsMap {
   long_los_threshold_days?: number
   sla_dpjp_query_hours?: number
   payment_due_days_after_ba?: number
+  idrg_guideline_version?: string
+  idrg_guideline_updated_at?: string
+  idrg_guideline_notes?: string
   [key: string]: number | string | boolean | undefined
 }
 
@@ -179,6 +182,12 @@ export interface BackendD01Result {
   total_sep: number
   submitted_sep: number
   pending_sep: number
+  ever_pending_sep: number
+  ever_pending_pct: number | null
+  ever_pending_status: MetricTargetStatus
+  pending_nominal: number
+  pending_nominal_count: number
+  submitted_amount_count: number
   total_tarif_diajukan: number
   total_nilai_disetujui: number
   rasio_persetujuan_pct: number | null
@@ -188,6 +197,14 @@ export interface BackendD01Result {
   akurasi_koding_status: MetricTargetStatus
   target_pending_max_pct: number
   target_coding_acc_min_pct: number
+  audit_sampel: number
+  audit_benar: number
+  inpatient_count: number
+  resume_eligible: number
+  resume_on_time: number
+  resume_pct: number | null
+  resume_status: MetricTargetStatus
+  target_resume_min_pct: number
 }
 
 export interface BackendD02StatusBucket {
@@ -201,6 +218,10 @@ export interface BackendD02MonthSeries {
   tahun: number
   bulan: number
   total_sep: number
+  submitted_sep: number
+  submitted_amount_count: number
+  submitted_nominal: number
+  approved_nominal: number
   statuses: Record<string, BackendD02StatusBucket>
 }
 
@@ -293,6 +314,12 @@ export interface D01SummaryData {
   total_sep_terkirim: number
   total_sep_belum_kirim: number
   total_sep_pending: number
+  ever_pending_sep: number
+  ever_pending_pct: number | null
+  ever_pending_status: MetricTargetStatus
+  pending_nominal: number
+  pending_nominal_count: number
+  submitted_amount_count: number
   total_sep_layak: number
   total_sep_dispute: number
   total_tarif_diajukan: number
@@ -304,6 +331,14 @@ export interface D01SummaryData {
   akurasi_koding_status: MetricTargetStatus
   target_pending_pct: number
   target_akurasi_koding_pct: number
+  audit_sampel: number
+  audit_benar: number
+  inpatient_count: number
+  resume_eligible: number
+  resume_on_time: number
+  resume_pct: number | null
+  resume_status: MetricTargetStatus
+  target_resume_min_pct: number
 }
 
 /** D02 — Tren Status Klaim Bulanan */
@@ -318,8 +353,10 @@ export interface D02MonthlyPoint {
   terkirim_count: number
   belum_kirim_count: number
   tidak_layak_count: number
-  total_tarif_diajukan: number
-  total_nilai_disetujui: number
+  submitted_sep: number
+  submitted_amount_count: number
+  total_tarif_diajukan: number | null
+  total_nilai_disetujui: number | null
 }
 
 export interface D02TrendData {
@@ -471,14 +508,21 @@ export interface D03TopCause {
 }
 
 export interface D03Result {
+  as_of_date: string
   total_pending_count: number
   total_pending_nominal: number
+  pending_without_nominal_count: number
   overdue_pending_count: number
   open_pending_count: number
   by_category: D03CategoryMetric[]
   top_causes: D03TopCause[]
   total_dispute_count: number
   open_dispute_over_60d_count: number
+}
+
+export interface D03RegistrationCoverage {
+  pending_sep: number
+  without_register_sep: number
 }
 
 /** D04 — Umur Klaim Belum Terkirim (5 Bucket Warna) */
@@ -499,6 +543,9 @@ export interface D04SMFMetric {
 }
 
 export interface D04Result {
+  as_of_date: string
+  future_discharge_count: number
+  risk_after_days: number
   total_unsent_count: number
   total_unsent_nominal: number
   over_60d_count: number
@@ -530,15 +577,31 @@ export interface D04DetailPage {
 
 export interface BackendPendingAgingPayload {
   d03: D03Result
+  d03_registration_coverage?: D03RegistrationCoverage
   d04: D04Result
   narrative: NarrativePayload | null
+  pending_calendar: PendingCalendar
 }
 
 export interface PendingAgingBundle {
   d03: D03Result
+  d03_registration_coverage: D03RegistrationCoverage | null
   d04: D04Result
   narrative: NarrativePayload | null
+  pending_calendar: PendingCalendar
   meta?: ApiMeta
+}
+
+export interface PendingCalendar {
+  administration_days: number
+  medical_days: number
+  review_days: number
+  holiday_count: number | null
+}
+
+export interface D04Snapshot {
+  captured_at: string
+  d04: D04Result
 }
 
 /** D05 — Akurasi Koding per Koder */
@@ -627,6 +690,8 @@ export interface D08DPJPMetric {
 }
 
 export interface D08Result {
+  backlog_as_of: string
+  open_backlog_count: number
   sla_hours: number
   total_query: number
   terjawab_count: number
@@ -681,7 +746,7 @@ export interface ClaimPending {
   kategori: PendingKategori
   penyebab: string
   unit_asal: string
-  nilai_klaim: number
+  nilai_klaim: number | null
   pic_user_id?: number | null
   pic_name: string
   tenggat_internal: string
@@ -694,13 +759,23 @@ export interface ClaimPending {
   updated_at?: string
 }
 
+export interface PendingClaimOption {
+  no_sep: string
+  tgl_pulang: string
+  jenis_rawat: 'RI' | 'RJ'
+  smf_code: string
+  status_klaim: string
+  nilai_diajukan: number | null
+}
+
 export interface CreatePendingPayload {
   no_sep: string
   tgl_umpan_balik: string
   kategori: PendingKategori
   penyebab: string
   unit_asal: string
-  nilai_klaim: number
+  nilai_klaim?: number
+  pic_user_id?: number
   pic_name: string
   catatan?: string
 }
@@ -757,6 +832,8 @@ export interface DPJPQuery {
   waktu_jawab?: string | null
   kode_berubah?: boolean | null
   durasi_jam?: number | null
+  tepat_waktu_48j?: boolean | null
+  outside_period?: boolean
   created_at?: string
   updated_at?: string
 }
@@ -826,6 +903,8 @@ export interface CreateIDRGParallelPayload {
 // ---------------------------------------------------------------------------
 
 /** D10 — Rekonsiliasi & Piutang Klaim */
+export type D10PaymentStatus = 'MENUNGGU_BA' | 'BELUM_JATUH_TEMPO' | 'LEWAT_JATUH_TEMPO' | 'LUNAS'
+
 export interface D10PeriodMetric {
   id: number
   tahun: number
@@ -840,6 +919,9 @@ export interface D10PeriodMetric {
   total_dibayar: number
   selisih_ba: number
   piutang: number
+  kelebihan_bayar: number
+  status_jatuh_tempo: D10PaymentStatus
+  hari_terlambat: number
   is_overdue: boolean
   penjelasan_selisih: string | null
 }
@@ -850,6 +932,10 @@ export interface D10Result {
   total_dibayar: number
   total_selisih_ba: number
   total_piutang: number
+  menunggu_ba_count: number
+  menunggu_ba_nominal: number
+  belum_jatuh_tempo_nominal: number
+  total_kelebihan_bayar: number
   overdue_piutang_count: number
   overdue_piutang_nominal: number
   rasio_realisasi_bayar_pct: number | null
