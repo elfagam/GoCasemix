@@ -1,0 +1,41 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+deploy/.env
+*.pem
+*.key
+
+# Go / Backend
+bin/
+backend/bin/
+backend/tmp/
+*.exe
+*.out
+*.test
+coverage.out
+coverage.html
+
+# Node / Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+dist/
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Docker volumes / local DB dumps
+pgdata/
+*.sql.bak
+*.dump

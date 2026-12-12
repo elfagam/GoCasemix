@@ -1,0 +1,87 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: casemix-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-casemix_hub}
+      POSTGRES_USER: ${POSTGRES_USER:-casemix}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_postgres_password}
+      TZ: ${APP_TZ:-Asia/Makassar}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - casemix_pgdata:/var/lib/postgresql/data
+      - ../backend/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-casemix} -d ${POSTGRES_DB:-casemix_hub}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ../backend
+      dockerfile: ../deploy/Dockerfile.backend
+      target: api
+    container_name: casemix-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_TZ: ${APP_TZ:-Asia/Makassar}
+      API_PORT: 8080
+      ENABLE_IDRG: ${ENABLE_IDRG:-false}
+      DATABASE_URL: postgres://${POSTGRES_USER:-casemix}:${POSTGRES_PASSWORD:-change_me_postgres_password}@postgres:5432/${POSTGRES_DB:-casemix_hub}?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:-dev-only-insecure-jwt-secret-min-32-chars}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      SIMRS_ADAPTER_MODE: ${SIMRS_ADAPTER_MODE:-mock}
+      EKLAIM_ADAPTER_MODE: ${EKLAIM_ADAPTER_MODE:-mock}
+      VKLAIM_ADAPTER_MODE: ${VKLAIM_ADAPTER_MODE:-mock}
+    ports:
+      - "${API_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build:
+      context: ../backend
+      dockerfile: ../deploy/Dockerfile.backend
+      target: worker
+    container_name: casemix-worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_TZ: ${APP_TZ:-Asia/Makassar}
+      ENABLE_IDRG: ${ENABLE_IDRG:-false}
+      DATABASE_URL: postgres://${POSTGRES_USER:-casemix}:${POSTGRES_PASSWORD:-change_me_postgres_password}@postgres:5432/${POSTGRES_DB:-casemix_hub}?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:-dev-only-insecure-jwt-secret-min-32-chars}
+      SIMRS_ADAPTER_MODE: ${SIMRS_ADAPTER_MODE:-mock}
+      SIMRS_POLL_INTERVAL: ${SIMRS_POLL_INTERVAL:-15m}
+      EKLAIM_ADAPTER_MODE: ${EKLAIM_ADAPTER_MODE:-mock}
+      EKLAIM_POLL_INTERVAL: ${EKLAIM_POLL_INTERVAL:-30m}
+      VKLAIM_ADAPTER_MODE: ${VKLAIM_ADAPTER_MODE:-mock}
+      VKLAIM_POLL_INTERVAL: ${VKLAIM_POLL_INTERVAL:-60m}
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.frontend
+    container_name: casemix-frontend
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-80}:80"
+
+volumes:
+  casemix_pgdata:

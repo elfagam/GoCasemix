@@ -1,0 +1,25 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+}
+
+@layer components {
+  .card-surface {
+    @apply rounded-xl border border-slate-200/90 bg-white shadow-sm;
+  }
+
+  .kpi-value {
+    @apply text-2xl font-bold tracking-tight text-slate-900 tabular-nums;
+  }
+
+  .badge-pill {
+    @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium;
+  }
+}
