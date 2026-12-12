@@ -2,12 +2,12 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import type { EChartsCoreOption } from 'echarts'
-import { AlertCircle, ArrowRight, BellRing, CheckCircle2, RefreshCw } from 'lucide-vue-next'
+import { AlertCircle, ArrowRight, BellRing, CheckCircle2, Download, RefreshCw } from 'lucide-vue-next'
 import BaseChart from '@/components/BaseChart.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import KpiCard from '@/components/KpiCard.vue'
 import NarrativeCard from '@/components/NarrativeCard.vue'
-import { ApiError, fetchDashboardSummary, fetchWatchlist } from '@/lib/api'
+import { ApiError, downloadCsvExport, fetchDashboardSummary, fetchWatchlist } from '@/lib/api'
 import {
   formatDecimal,
   formatInteger,
@@ -40,6 +40,32 @@ const d02Points = ref<D02MonthlyPoint[]>([])
 const apiNarrative = ref<NarrativePayload | null>(null)
 const generatedAt = ref<string | null>(null)
 const watchlist = ref<WatchlistData | null>(null)
+const exportingWatchlist = ref(false)
+const watchlistExportError = ref<string | null>(null)
+
+async function handleExportWatchlistCsv(): Promise<void> {
+  exportingWatchlist.value = true
+  watchlistExportError.value = null
+  const tahun = appStore.filters.tahun
+  const bulanPart = appStore.filters.bulan ? `_b${String(appStore.filters.bulan).padStart(2, '0')}` : ''
+  const filename = `watchlist_casemix_${tahun}${bulanPart}.csv`
+  try {
+    await downloadCsvExport('/exports/watchlist.csv', filename, {
+      tahun: appStore.filters.tahun,
+      bulan: appStore.filters.bulan ?? undefined,
+      jenis_rawat:
+        appStore.filters.jenis_rawat === 'ALL' ? undefined : appStore.filters.jenis_rawat,
+      smf_code: appStore.filters.smf_code || undefined,
+    })
+  } catch (err) {
+    watchlistExportError.value =
+      err instanceof ApiError
+        ? `${err.message} (${err.code})`
+        : 'Gagal mengekspor CSV Watchlist. Periksa koneksi atau izin akun Anda.'
+  } finally {
+    exportingWatchlist.value = false
+  }
+}
 
 async function loadData(): Promise<void> {
   loading.value = true
@@ -95,6 +121,8 @@ const ACTION_TAB_ALIASES: Record<string, TabRouteName> = {
   documentation: 'query-dpjp',
   'dpjp-queries': 'query-dpjp',
   'cost-analysis': 'biaya-rekonsiliasi',
+  reconciliation: 'biaya-rekonsiliasi',
+  'audit-hr': 'audit-sdm',
 }
 
 function resolveActionTab(rawTab: string | undefined): TabRouteName | null {
@@ -502,9 +530,30 @@ const d02ChartOption = computed<EChartsCoreOption | null>(() => {
               </span>
             </div>
           </div>
-          <p class="mt-1 text-xs leading-relaxed text-slate-500">
-            Deteksi dini otomatis lintas indikator (Zero PII) — klik tindak lanjut untuk menuju tab terkait.
-          </p>
+          <div class="mt-1 flex flex-wrap items-center justify-between gap-2">
+            <p class="text-xs leading-relaxed text-slate-500">
+              Deteksi dini otomatis lintas indikator (Zero PII) — klik tindak lanjut untuk menuju tab terkait.
+            </p>
+            <button
+              v-if="authStore.canExportWatchlistCsv()"
+              type="button"
+              :disabled="exportingWatchlist"
+              class="no-print inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 shadow-sm transition-colors hover:bg-slate-50 disabled:opacity-60"
+              title="Unduh daftar Watchlist aktif dalam format CSV (Zero PII)"
+              @click="handleExportWatchlistCsv()"
+            >
+              <Download class="h-3 w-3 text-clinical-600" />
+              <span>{{ exportingWatchlist ? 'Mengunduh...' : 'Export CSV Watchlist' }}</span>
+            </button>
+          </div>
+
+          <div
+            v-if="watchlistExportError"
+            role="alert"
+            class="no-print mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800"
+          >
+            {{ watchlistExportError }}
+          </div>
 
           <!-- Loading skeleton -->
           <div v-if="watchlistLoading && !watchlist" class="mt-4 space-y-2.5">

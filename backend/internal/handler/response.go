@@ -149,6 +149,14 @@ func loadTargets(ctx context.Context, repo repository.Repository) metrics.Target
 			if v, err := strconv.Atoi(s.Value); err == nil && v > 0 {
 				targets.D04RedMaxDays = v
 			}
+		case "payment_due_days_after_ba":
+			if v, err := strconv.Atoi(s.Value); err == nil && v > 0 {
+				targets.PaymentDueDaysAfterBA = v
+			}
+		case "early_warning_days":
+			if v, err := strconv.Atoi(s.Value); err == nil && v > 0 {
+				targets.EarlyWarningDays = v
+			}
 		}
 	}
 	return targets

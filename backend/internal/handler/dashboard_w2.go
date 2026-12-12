@@ -156,6 +156,16 @@ func (h *DashboardHandler) Watchlist(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "QUERY_ERROR", "Gagal mengambil data Watchlist (D12).", nil)
 		return
 	}
+	d10Periods, err := h.repo.QueryD10Periods(ctx, filter)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "QUERY_ERROR", "Gagal mengambil data Watchlist (D10).", nil)
+		return
+	}
+	d13Findings, err := h.repo.QueryD13Findings(ctx, filter)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "QUERY_ERROR", "Gagal mengambil data Watchlist (D13).", nil)
+		return
+	}
 
 	th := metrics.D04AgingThresholds{
 		GreenMaxDays:  targets.D04GreenMaxDays,
@@ -170,7 +180,9 @@ func (h *DashboardHandler) Watchlist(w http.ResponseWriter, r *http.Request) {
 		D04:     metrics.ComputeD04(d04Claims, now, th),
 		D05:     metrics.ComputeD05(d05Rows, targets.CodingAccuracyMinPct),
 		D08:     metrics.ComputeD08(d08Queries, targets.SLADPJPQueryHours, now),
+		D10:     metrics.ComputeD10(d10Periods, targets.PaymentDueDaysAfterBA, now),
 		D12:     metrics.ComputeD12(d12Rows, targets.Resume24hMinPct),
+		D13:     metrics.ComputeD13(d13Findings, targets.EarlyWarningDays, now),
 		Targets: targets,
 	})
 

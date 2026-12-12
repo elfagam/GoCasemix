@@ -11,7 +11,9 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("record not found")
+	ErrNotFound     = errors.New("record not found")
+	ErrConflict     = errors.New("record conflict")
+	ErrInvalidState = errors.New("invalid state transition")
 )
 
 // UserRecord represents a row in the users table (Zero PII — system account only).
@@ -172,6 +174,106 @@ type IDRGParallelRecord struct {
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
+// ReconciliationItemRecord represents a line item in reconciliation_items (int64 rupiah).
+type ReconciliationItemRecord struct {
+	ID                int64     `json:"id"`
+	ReconciliationID  int64     `json:"reconciliation_id"`
+	JenisRawat        string    `json:"jenis_rawat"` // RI | RJ
+	NomorBA           string    `json:"nomor_ba,omitempty"`
+	JumlahBerkas      int       `json:"jumlah_berkas"`
+	NilaiDiajukan     int64     `json:"nilai_diajukan"`
+	NilaiDisetujuiBA  int64     `json:"nilai_disetujui_ba"`
+	NilaiDibayar      int64     `json:"nilai_dibayar"`
+	PenjelasanSelisih string    `json:"penjelasan_selisih,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+// ReconciliationRecord represents a monthly reconciliation header with its atomic line items.
+type ReconciliationRecord struct {
+	ID                int64                      `json:"id"`
+	Tahun             int                        `json:"tahun"`
+	BulanPelayanan    int                        `json:"bulan_pelayanan"`
+	Status            string                     `json:"status"` // DRAFT | VERIFIED_KEU | APPROVED_CMX
+	TotalDiajukan     int64                      `json:"total_diajukan"`
+	TotalDisetujuiBA  int64                      `json:"total_disetujui_ba"`
+	TglKirim          *string                    `json:"tgl_kirim,omitempty"`
+	TglBA             *string                    `json:"tgl_ba,omitempty"`
+	PenjelasanSelisih string                     `json:"penjelasan_selisih,omitempty"`
+	TotalDibayar      int64                      `json:"total_dibayar"`
+	TglBayar          *string                    `json:"tgl_bayar,omitempty"`
+	TglJatuhTempo     *string                    `json:"tgl_jatuh_tempo,omitempty"`
+	SelisihBA         int64                      `json:"selisih_ba"`
+	Piutang           int64                      `json:"piutang"`
+	VerifiedKeuBy     *int64                     `json:"verified_keu_by,omitempty"`
+	VerifiedKeuAt     *time.Time                 `json:"verified_keu_at,omitempty"`
+	ApprovedCmxBy     *int64                     `json:"approved_cmx_by,omitempty"`
+	ApprovedCmxAt     *time.Time                 `json:"approved_cmx_at,omitempty"`
+	CreatedBy         *int64                     `json:"created_by,omitempty"`
+	CreatedAt         time.Time                  `json:"created_at"`
+	UpdatedAt         time.Time                  `json:"updated_at"`
+	Items             []ReconciliationItemRecord `json:"items"`
+}
+
+// KeuanganItemPayment represents a payment amount update for one reconciliation line item.
+type KeuanganItemPayment struct {
+	ItemID       int64
+	NilaiDibayar int64
+}
+
+// AuditFindingRecord represents a row in audit_findings (DATA_TEMUAN / D13, Zero PII).
+type AuditFindingRecord struct {
+	ID          int64     `json:"id"`
+	KodeTemuan  string    `json:"kode_temuan"`
+	Tanggal     string    `json:"tanggal"`
+	Sumber      string    `json:"sumber"`
+	Temuan      string    `json:"temuan"`
+	Kategori    string    `json:"kategori"`
+	NilaiDampak int64     `json:"nilai_dampak"`
+	PIC         string    `json:"pic"`
+	Tenggat     string    `json:"tenggat"`
+	Status      string    `json:"status"`
+	TglSelesai  *string   `json:"tgl_selesai,omitempty"`
+	IsOverdue   bool      `json:"is_overdue"`
+	CreatedBy   *int64    `json:"created_by,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// CoderWorkloadRecord represents a row in coder_workload (DATA_KODER / D14).
+type CoderWorkloadRecord struct {
+	ID             int64     `json:"id"`
+	Tahun          int       `json:"tahun"`
+	Bulan          int       `json:"bulan"`
+	KodeKoder      string    `json:"kode_koder"`
+	Jenjang        string    `json:"jenjang"`
+	HariKerja      int       `json:"hari_kerja"`
+	BerkasRI       int       `json:"berkas_ri"`
+	BerkasRJ       int       `json:"berkas_rj"`
+	PendingDijawab int       `json:"pending_dijawab"`
+	JamLembur      float64   `json:"jam_lembur"`
+	CreatedBy      *int64    `json:"created_by,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// ClaimSummaryExportRow holds strictly Zero-PII claim fields for CSV export.
+type ClaimSummaryExportRow struct {
+	NoSEP          string
+	TglPulang      string
+	JenisRawat     string
+	SMFCode        string
+	KelasRawat     string
+	KodeDPJP       string
+	INACBGCode     string
+	SeverityINACBG string
+	TarifINACBG    int64
+	BiayaRiilRS    int64
+	NilaiDisetujui int64
+	StatusKlaim    string
+	LOSHari        int
+}
+
 // Repository unifies Auth, Settings, Sync Worker, Audit Log, Operational CRUD, and Wave 1 & 2 Dashboard data access.
 type Repository interface {
 	worker.Store
@@ -229,4 +331,29 @@ type Repository interface {
 
 	ListIDRGParallelCases(ctx context.Context, filter OperationalFilter) ([]IDRGParallelRecord, error)
 	UpsertIDRGParallelCase(ctx context.Context, rec IDRGParallelRecord) (IDRGParallelRecord, error)
+
+	// Wave 3 Dashboard Queries (D10, D13, D14)
+	QueryD10Periods(ctx context.Context, filter DashboardFilter) ([]metrics.D10PeriodInput, error)
+	QueryD13Findings(ctx context.Context, filter DashboardFilter) ([]metrics.D13FindingInput, error)
+	QueryD14Workloads(ctx context.Context, filter DashboardFilter) ([]metrics.D14WorkloadInput, error)
+
+	// Wave 3 Reconciliation State Machine & Atomic Line Items
+	ListReconciliations(ctx context.Context, tahun int) ([]ReconciliationRecord, error)
+	GetReconciliationByID(ctx context.Context, id int64) (*ReconciliationRecord, error)
+	CreateReconciliation(ctx context.Context, rec ReconciliationRecord) (ReconciliationRecord, error)
+	UpdateReconciliationDraft(ctx context.Context, rec ReconciliationRecord) (ReconciliationRecord, error)
+	ApplyReconciliationKeuanganInput(ctx context.Context, id int64, tglBayar *string, payments []KeuanganItemPayment) (ReconciliationRecord, error)
+	TransitionReconciliationStatus(ctx context.Context, id int64, expectedStatus, newStatus string, actorID *int64, ts time.Time) (ReconciliationRecord, error)
+
+	// Wave 3 Audit Findings (D13) & Coder Workload (D14)
+	ListAuditFindings(ctx context.Context, filter OperationalFilter, asOfDate time.Time) ([]AuditFindingRecord, error)
+	GetAuditFindingByID(ctx context.Context, id int64, asOfDate time.Time) (*AuditFindingRecord, error)
+	CreateAuditFinding(ctx context.Context, rec AuditFindingRecord) (AuditFindingRecord, error)
+	UpdateAuditFinding(ctx context.Context, rec AuditFindingRecord) (AuditFindingRecord, error)
+
+	ListCoderWorkloads(ctx context.Context, filter OperationalFilter) ([]CoderWorkloadRecord, error)
+	UpsertCoderWorkload(ctx context.Context, rec CoderWorkloadRecord) (CoderWorkloadRecord, error)
+
+	// Wave 3 Export Queries (Zero PII)
+	ListClaimsForExport(ctx context.Context, filter DashboardFilter) ([]ClaimSummaryExportRow, error)
 }

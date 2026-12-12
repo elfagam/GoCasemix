@@ -47,6 +47,22 @@ export const D10_RECONCILIATION_ROLES: RoleCode[] = [
   'KEUANGAN',
 ]
 
+export const FINANCIAL_CSV_EXPORT_ROLES: RoleCode[] = [
+  'DIREKSI',
+  'KEPALA_PENJAMINAN',
+  'KEUANGAN',
+]
+
+export const WATCHLIST_CSV_EXPORT_ROLES: RoleCode[] = [
+  'DIREKSI',
+  'KEPALA_PENJAMINAN',
+  'VERIFIKATOR',
+]
+
+export const RECONCILIATION_DRAFT_ROLES: RoleCode[] = ['KEPALA_PENJAMINAN', 'VERIFIKATOR']
+
+export const AUDIT_SDM_WRITE_ROLES: RoleCode[] = ['KEPALA_PENJAMINAN', 'VERIFIKATOR']
+
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<UserProfile | null>(null)
   const initialized = ref<boolean>(false)
@@ -94,6 +110,40 @@ export const useAuthStore = defineStore('auth', () => {
     const targetRole = roleOverride !== undefined ? roleOverride : user.value?.role ?? null
     if (!targetRole) return false
     return D10_RECONCILIATION_ROLES.includes(targetRole)
+  }
+
+  function canManageReconciliationDraft(roleOverride?: RoleCode | null): boolean {
+    const targetRole = roleOverride !== undefined ? roleOverride : user.value?.role ?? null
+    if (!targetRole) return false
+    return RECONCILIATION_DRAFT_ROLES.includes(targetRole)
+  }
+
+  function canInputKeuangan(roleOverride?: RoleCode | null): boolean {
+    const targetRole = roleOverride !== undefined ? roleOverride : user.value?.role ?? null
+    return targetRole === 'KEUANGAN'
+  }
+
+  function canApproveReconciliation(roleOverride?: RoleCode | null): boolean {
+    const targetRole = roleOverride !== undefined ? roleOverride : user.value?.role ?? null
+    return targetRole === 'KEPALA_PENJAMINAN'
+  }
+
+  function canManageAuditSdm(roleOverride?: RoleCode | null): boolean {
+    const targetRole = roleOverride !== undefined ? roleOverride : user.value?.role ?? null
+    if (!targetRole) return false
+    return AUDIT_SDM_WRITE_ROLES.includes(targetRole)
+  }
+
+  function canExportFinancialCsv(roleOverride?: RoleCode | null): boolean {
+    const targetRole = roleOverride !== undefined ? roleOverride : user.value?.role ?? null
+    if (!targetRole) return false
+    return FINANCIAL_CSV_EXPORT_ROLES.includes(targetRole)
+  }
+
+  function canExportWatchlistCsv(roleOverride?: RoleCode | null): boolean {
+    const targetRole = roleOverride !== undefined ? roleOverride : user.value?.role ?? null
+    if (!targetRole) return false
+    return WATCHLIST_CSV_EXPORT_ROLES.includes(targetRole)
   }
 
   function clearError(): void {
@@ -184,6 +234,12 @@ export const useAuthStore = defineStore('auth', () => {
     lockedSmfCode,
     canAccessRoute,
     canAccessD10,
+    canManageReconciliationDraft,
+    canInputKeuangan,
+    canApproveReconciliation,
+    canManageAuditSdm,
+    canExportFinancialCsv,
+    canExportWatchlistCsv,
     clearError,
     fetchSession,
     refreshSession,

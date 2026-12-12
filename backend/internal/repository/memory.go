@@ -56,9 +56,12 @@ type MemoryRepository struct {
 	pendings       []ClaimPendingRecord
 	disputes       []ClaimDisputeRecord
 	dpjpQueries    []DPJPQueryRecord
-	codingAudits   []CodingAuditRecord
-	idrgParallels  []IDRGParallelRecord
-	nextOpID       int64
+	codingAudits    []CodingAuditRecord
+	idrgParallels   []IDRGParallelRecord
+	reconciliations []ReconciliationRecord
+	auditFindings   []AuditFindingRecord
+	coderWorkloads  []CoderWorkloadRecord
+	nextOpID        int64
 	checkpoints    map[string]worker.Checkpoint
 	syncLogs       []worker.SyncLog
 	auditLogs      []middleware.AuditEntry
@@ -119,6 +122,8 @@ func (r *MemoryRepository) seedDefaults() {
 		{Key: "sla_pending_medis_bdays", Value: "5", ValueType: "INT", Category: "SLA", Description: "Tenggat internal pending Medis (5 hari kerja)", UpdatedAt: now},
 		{Key: "sla_dpjp_telaah_pending_bdays", Value: "2", ValueType: "INT", Category: "SLA", Description: "Sub-SLA telaah medis DPJP FRM-016 (2 hari kerja)", UpdatedAt: now},
 		{Key: "sla_dpjp_query_hours", Value: "48", ValueType: "INT", Category: "SLA", Description: "Batas respons query DPJP (48 jam) (D08)", UpdatedAt: now},
+		{Key: "payment_due_days_after_ba", Value: "15", ValueType: "INT", Category: "SLA", Description: "Jangka waktu pembayaran pasca BA (15 hari kalender)", UpdatedAt: now},
+		{Key: "early_warning_days", Value: "14", ValueType: "INT", Category: "SLA", Description: "Hari peringatan dini temuan mendekati tenggat (14 hari kalender)", UpdatedAt: now},
 		{Key: "enable_idrg", Value: "false", ValueType: "BOOL", Category: "FEATURE_FLAG", Description: "Override runtime feature flag iDRG", UpdatedAt: now},
 	}
 	for _, s := range defaultSettings {
@@ -161,6 +166,7 @@ func (r *MemoryRepository) seedDefaults() {
 	}
 
 	r.seedWave2Defaults(now)
+	r.seedWave3Defaults(now)
 }
 
 func (r *MemoryRepository) GetUserByUsername(_ context.Context, username string) (*UserRecord, error) {

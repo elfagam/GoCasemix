@@ -36,6 +36,8 @@ type Targets struct {
 	D04YellowMaxDays         int     // default 60
 	D04OrangeMaxDays         int     // default 120
 	D04RedMaxDays            int     // default 180
+	PaymentDueDaysAfterBA    int     // default 15 calendar days
+	EarlyWarningDays         int     // default 14 calendar days
 }
 
 // DefaultTargets returns the locked RSAS KPI targets from erd_postgres.md Section 3.
@@ -53,6 +55,8 @@ func DefaultTargets() Targets {
 		D04YellowMaxDays:         60,
 		D04OrangeMaxDays:         120,
 		D04RedMaxDays:            180,
+		PaymentDueDaysAfterBA:    15,
+		EarlyWarningDays:         14,
 	}
 }
 

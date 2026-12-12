@@ -2,7 +2,7 @@
 
 - **Instansi:** RSUD Prof. dr. H. Aloei Saboe (RSAS)
 - **Target Go-Live:** Kuartal I (Q1) 2027 (Fase 0 + Gelombang 1–3)
-- **Status Dokumen:** **READY FOR APPROVAL — Revised per Critic Review (C1–C6 Resolved)**
+- **Status Dokumen:** **COMPLETED — All Phases (0–3) Verified & Committed**
 - **Arsitek Sistem:** Daan Soedirman (System Architect — Divisi 1)
 - **Dokumen Terkait (Suite Blueprint):**
   1. [index.md](./index.md) — Master PRD Blueprint, Arsitektur, Keamanan, Worker & DAG Eksekusi
@@ -311,11 +311,11 @@ flowchart TD
 - `frontend/src/components/common/NarrativeBox.vue`, `frontend/src/styles/print.css`
 
 **Checklist:**
-- [ ] Implementasi state machine Rekonsiliasi `DRAFT -> VERIFIED_KEU -> APPROVED_CMX`, pemisahan peran Casemix vs Keuangan, validasi wajib `penjelasan_selisih`, dan kalkulasi jatuh tempo pembayaran (`tgl_ba + N hari kalender`).
-- [ ] Implementasi CRUD & Dashboard `D10` (Rekonsiliasi & Piutang), `D13` (Temuan Audit & Sinyal Potensi Kecurangan), dan `D14` (Produktivitas & Beban Kerja Koder).
-- [ ] Implementasi Export CSV Keuangan/SPI (*Zero PII* tervalidasi) dan Cetak PDF (`@media print`) per tab untuk paparan Direksi.
-- [ ] Implementasi mesin narasi otomatis **"Jawaban Singkat"** pada 6 tab web.
-- [ ] Audit keamanan & hardening: verifikasi zero PII pada seluruh endpoint/CSV/log, uji penetrasi RBAC & isolasi SMF, verifikasi *single-binary build* & Docker Compose production.
+- [x] Implementasi state machine Rekonsiliasi `DRAFT -> VERIFIED_KEU -> APPROVED_CMX`, pemisahan peran Casemix vs Keuangan, validasi wajib `penjelasan_selisih`, dan kalkulasi jatuh tempo pembayaran (`tgl_ba + N hari kalender`).
+- [x] Implementasi CRUD & Dashboard `D10` (Rekonsiliasi & Piutang), `D13` (Temuan Audit & Sinyal Potensi Kecurangan), dan `D14` (Produktivitas & Beban Kerja Koder).
+- [x] Implementasi Export CSV Keuangan/SPI (*Zero PII* tervalidasi) dan Cetak PDF (`@media print`) per tab untuk paparan Direksi.
+- [x] Implementasi mesin narasi otomatis **"Jawaban Singkat"** pada 6 tab web.
+- [x] Audit keamanan & hardening: verifikasi zero PII pada seluruh endpoint/CSV/log, uji penetrasi RBAC & isolasi SMF, verifikasi *single-binary build* & Docker Compose production.
 
 **Verification Gate Phase 3 (Go-Live Readiness):**
 - Seluruh 14 dashboard (`D01`–`D14`) lulus *unit test* + *integration test*.

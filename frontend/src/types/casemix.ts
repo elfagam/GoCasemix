@@ -797,3 +797,262 @@ export interface CreateIDRGParallelPayload {
   penyebab_beda?: PenyebabBedaIDRG | null
   catatan?: string
 }
+
+// ---------------------------------------------------------------------------
+// Wave 3 Analytics & Operational DTOs (D10, D13, D14) — 100% Zero PII
+// Exact 1:1 mirror of Phase 3 Backend API contracts
+// ---------------------------------------------------------------------------
+
+/** D10 — Rekonsiliasi & Piutang Klaim */
+export interface D10PeriodMetric {
+  id: number
+  tahun: number
+  bulan: number
+  status: ReconciliationStatus
+  tgl_kirim: string | null
+  tgl_ba: string | null
+  tgl_jatuh_tempo: string | null
+  tgl_bayar: string | null
+  total_diajukan: number
+  total_disetujui_ba: number
+  total_dibayar: number
+  selisih_ba: number
+  piutang: number
+  is_overdue: boolean
+  penjelasan_selisih: string | null
+}
+
+export interface D10Result {
+  total_diajukan: number
+  total_disetujui_ba: number
+  total_dibayar: number
+  total_selisih_ba: number
+  total_piutang: number
+  overdue_piutang_count: number
+  overdue_piutang_nominal: number
+  rasio_realisasi_bayar_pct: number | null
+  periods: D10PeriodMetric[]
+}
+
+export interface BackendReconciliationDashboardPayload {
+  d10: D10Result
+  narrative: NarrativePayload | null
+}
+
+export interface ReconciliationDashboardBundle {
+  d10: D10Result
+  narrative: NarrativePayload | null
+  meta?: ApiMeta
+}
+
+export interface ReconciliationItem {
+  id?: number
+  reconciliation_id?: number
+  jenis_rawat: JenisRawat
+  nomor_ba?: string | null
+  jumlah_berkas: number
+  nilai_diajukan: number
+  nilai_disetujui_ba: number
+  nilai_dibayar: number
+  penjelasan_selisih?: string | null
+}
+
+export interface ReconciliationRecord {
+  id: number
+  tahun: number
+  bulan?: number
+  bulan_pelayanan?: number
+  status: ReconciliationStatus
+  total_diajukan: number
+  total_disetujui_ba: number
+  total_dibayar: number
+  selisih_ba?: number
+  piutang?: number
+  is_overdue?: boolean
+  tgl_kirim?: string | null
+  tgl_ba?: string | null
+  tgl_jatuh_tempo?: string | null
+  tgl_bayar?: string | null
+  penjelasan_selisih?: string | null
+  verified_keu_by?: number | null
+  verified_keu_at?: string | null
+  approved_cmx_by?: number | null
+  approved_cmx_at?: string | null
+  items?: ReconciliationItem[]
+  created_at?: string
+  updated_at?: string
+}
+
+export interface ReconciliationDraftItemInput {
+  id?: number
+  jenis_rawat: JenisRawat
+  nomor_ba?: string
+  jumlah_berkas?: number
+  nilai_diajukan: number
+  nilai_disetujui_ba: number
+  penjelasan_selisih?: string
+}
+
+export interface UpsertReconciliationPayload {
+  tahun: number
+  bulan_pelayanan: number
+  bulan?: number
+  tgl_kirim?: string | null
+  tgl_ba?: string | null
+  penjelasan_selisih?: string
+  total_diajukan?: number
+  total_disetujui_ba?: number
+  items?: ReconciliationDraftItemInput[]
+}
+
+export interface KeuanganItemPaymentInput {
+  id?: number
+  jenis_rawat: JenisRawat
+  nilai_dibayar: number
+}
+
+export interface KeuanganInputPayload {
+  tgl_bayar: string | null
+  total_dibayar?: number
+  nilai_dibayar?: number
+  items?: KeuanganItemPaymentInput[]
+}
+
+export interface ReopenReconciliationPayload {
+  reason: string
+}
+
+/** D13 — Temuan Audit & Sinyal Potensi Kecurangan */
+export type AuditFindingSumber = 'INTERNAL' | 'BPJS' | 'SPI' | 'RED_FLAG'
+
+export type AuditFindingKategori =
+  | 'KODING'
+  | 'ADMINISTRASI'
+  | 'DOKUMENTASI'
+  | 'SINYAL_FRAUD'
+  | 'KEUANGAN'
+
+export type AuditFindingStatus = 'TERBUKA' | 'PROSES' | 'SELESAI' | 'ESKALASI'
+
+export interface D13SumberMetric {
+  sumber: string
+  total: number
+  terbuka: number
+  nilai_dampak_terbuka: number
+}
+
+export interface D13Result {
+  total_temuan: number
+  terbuka_count: number
+  selesai_count: number
+  lewat_tenggat_count: number
+  peringatan_dini_count: number
+  total_nilai_dampak_terbuka: number
+  by_sumber: D13SumberMetric[]
+}
+
+export interface AuditFinding {
+  id: number
+  kode_temuan: string
+  tanggal: string
+  sumber: AuditFindingSumber | string
+  temuan: string
+  kategori: AuditFindingKategori | string
+  nilai_dampak: number
+  pic: string
+  tenggat: string
+  status: AuditFindingStatus
+  tgl_selesai?: string | null
+  is_overdue?: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CreateAuditFindingPayload {
+  kode_temuan: string
+  tanggal: string
+  sumber: AuditFindingSumber | string
+  temuan: string
+  kategori: AuditFindingKategori
+  nilai_dampak: number
+  pic: string
+  tenggat: string
+  status?: AuditFindingStatus
+}
+
+export interface UpdateAuditFindingPayload {
+  status?: AuditFindingStatus
+  tgl_selesai?: string | null
+  pic?: string
+  tenggat?: string
+  nilai_dampak?: number
+  temuan?: string
+}
+
+/** D14 — Produktivitas & Beban Kerja Koder */
+export type CoderJenjang = 'JUNIOR' | 'MADYA' | 'SENIOR' | 'KOORDINATOR'
+
+export interface D14KoderMetric {
+  kode_koder: string
+  jenjang: string
+  hari_kerja: number
+  berkas_ri: number
+  berkas_rj: number
+  total_berkas: number
+  pending_dijawab: number
+  jam_lembur: number
+  rata_berkas_ri_per_hari: number | null
+  rata_berkas_rj_per_hari: number | null
+  rata_total_berkas_per_hari: number | null
+}
+
+export interface D14Result {
+  total_koder: number
+  total_berkas_ri: number
+  total_berkas_rj: number
+  total_berkas: number
+  total_pending_dijawab: number
+  total_jam_lembur: number
+  rata_berkas_per_hari_tim: number | null
+  by_koder: D14KoderMetric[]
+}
+
+export interface CoderWorkload {
+  id: number
+  tahun: number
+  bulan: number
+  kode_koder: string
+  jenjang: CoderJenjang | string
+  hari_kerja: number
+  berkas_ri: number
+  berkas_rj: number
+  pending_dijawab: number
+  jam_lembur: number
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CreateCoderWorkloadPayload {
+  tahun: number
+  bulan: number
+  kode_koder: string
+  jenjang: CoderJenjang
+  hari_kerja: number
+  berkas_ri: number
+  berkas_rj: number
+  pending_dijawab: number
+  jam_lembur: number
+}
+
+export interface BackendAuditHrPayload {
+  d13: D13Result
+  d14: D14Result
+  narrative: NarrativePayload | null
+}
+
+export interface AuditHrBundle {
+  d13: D13Result
+  d14: D14Result
+  narrative: NarrativePayload | null
+  meta?: ApiMeta
+}

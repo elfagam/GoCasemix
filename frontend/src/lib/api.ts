@@ -3,7 +3,10 @@ import type {
   ApiErrorEnvelope,
   ApiMeta,
   ApiSuccessEnvelope,
+  AuditFinding,
+  AuditHrBundle,
   AuthSessionResponse,
+  BackendAuditHrPayload,
   BackendAuthUser,
   BackendCodingIdrgPayload,
   BackendCostAnalysisPayload,
@@ -15,12 +18,16 @@ import type {
   BackendDocumentationPayload,
   BackendDpjpQueriesPayload,
   BackendPendingAgingPayload,
+  BackendReconciliationDashboardPayload,
   BackendSummaryPayload,
   ClaimDispute,
   ClaimPending,
+  CoderWorkload,
   CodingAudit,
   CodingIdrgBundle,
   CostAnalysisBundle,
+  CreateAuditFindingPayload,
+  CreateCoderWorkloadPayload,
   CreateCodingAuditPayload,
   CreateDisputePayload,
   CreateDPJPQueryPayload,
@@ -37,14 +44,20 @@ import type {
   DpjpQueriesBundle,
   HealthResponse,
   IDRGParallelCase,
+  KeuanganInputPayload,
   LoginRequest,
   MasterListItem,
   PendingAgingBundle,
+  ReconciliationDashboardBundle,
+  ReconciliationRecord,
+  ReopenReconciliationPayload,
   SystemSettingItem,
   SystemSettingsMap,
+  UpdateAuditFindingPayload,
   UpdateDisputePayload,
   UpdateDPJPQueryPayload,
   UpdatePendingPayload,
+  UpsertReconciliationPayload,
   UserProfile,
   WatchlistData,
 } from '@/types/casemix'
@@ -838,4 +851,271 @@ export async function createIdrgParallel(
     payload,
   )
   return unwrapEnvelope(res).data
+}
+
+// ---------------------------------------------------------------------------
+// Wave 3 Analytics, Workflow & Export APIs (D10, D13, D14, CSV) — Zero PII
+// Exact 1:1 mirror of Phase 3 Backend API contracts
+// ---------------------------------------------------------------------------
+
+export async function fetchReconciliationDashboard(
+  filters: DashboardFilter,
+): Promise<ReconciliationDashboardBundle> {
+  const res = await apiGet<
+    BackendReconciliationDashboardPayload | ApiSuccessEnvelope<BackendReconciliationDashboardPayload>
+  >('/dashboard/reconciliation', {
+    tahun: filters.tahun,
+    bulan: filters.bulan ?? undefined,
+  })
+  const { data, meta } = unwrapEnvelope(res)
+  return {
+    d10: {
+      total_diajukan: data.d10?.total_diajukan ?? 0,
+      total_disetujui_ba: data.d10?.total_disetujui_ba ?? 0,
+      total_dibayar: data.d10?.total_dibayar ?? 0,
+      total_selisih_ba: data.d10?.total_selisih_ba ?? 0,
+      total_piutang: data.d10?.total_piutang ?? 0,
+      overdue_piutang_count: data.d10?.overdue_piutang_count ?? 0,
+      overdue_piutang_nominal: data.d10?.overdue_piutang_nominal ?? 0,
+      rasio_realisasi_bayar_pct: data.d10?.rasio_realisasi_bayar_pct ?? null,
+      periods: Array.isArray(data.d10?.periods) ? data.d10.periods : [],
+    },
+    narrative: data.narrative ?? null,
+    meta,
+  }
+}
+
+export async function fetchAuditHrDashboard(filters: DashboardFilter): Promise<AuditHrBundle> {
+  const res = await apiGet<BackendAuditHrPayload | ApiSuccessEnvelope<BackendAuditHrPayload>>(
+    '/dashboard/audit-hr',
+    {
+      tahun: filters.tahun,
+      bulan: filters.bulan ?? undefined,
+    },
+  )
+  const { data, meta } = unwrapEnvelope(res)
+  return {
+    d13: {
+      total_temuan: data.d13?.total_temuan ?? 0,
+      terbuka_count: data.d13?.terbuka_count ?? 0,
+      selesai_count: data.d13?.selesai_count ?? 0,
+      lewat_tenggat_count: data.d13?.lewat_tenggat_count ?? 0,
+      peringatan_dini_count: data.d13?.peringatan_dini_count ?? 0,
+      total_nilai_dampak_terbuka: data.d13?.total_nilai_dampak_terbuka ?? 0,
+      by_sumber: Array.isArray(data.d13?.by_sumber) ? data.d13.by_sumber : [],
+    },
+    d14: {
+      total_koder: data.d14?.total_koder ?? 0,
+      total_berkas_ri: data.d14?.total_berkas_ri ?? 0,
+      total_berkas_rj: data.d14?.total_berkas_rj ?? 0,
+      total_berkas: data.d14?.total_berkas ?? 0,
+      total_pending_dijawab: data.d14?.total_pending_dijawab ?? 0,
+      total_jam_lembur: data.d14?.total_jam_lembur ?? 0,
+      rata_berkas_per_hari_tim: data.d14?.rata_berkas_per_hari_tim ?? null,
+      by_koder: Array.isArray(data.d14?.by_koder) ? data.d14.by_koder : [],
+    },
+    narrative: data.narrative ?? null,
+    meta,
+  }
+}
+
+export async function listReconciliations(
+  query?: Record<string, string | number | boolean | null | undefined>,
+): Promise<ReconciliationRecord[]> {
+  const res = await apiGet<unknown>('/reconciliations', query)
+  return unwrapList<ReconciliationRecord>(res)
+}
+
+export async function getReconciliation(id: number): Promise<ReconciliationRecord> {
+  const res = await apiGet<ReconciliationRecord | ApiSuccessEnvelope<ReconciliationRecord>>(
+    `/reconciliations/${id}`,
+  )
+  return unwrapEnvelope(res).data
+}
+
+export async function createReconciliation(
+  payload: UpsertReconciliationPayload,
+): Promise<ReconciliationRecord> {
+  const res = await apiPost<ReconciliationRecord | ApiSuccessEnvelope<ReconciliationRecord>>(
+    '/reconciliations',
+    payload,
+  )
+  return unwrapEnvelope(res).data
+}
+
+export async function updateReconciliation(
+  id: number,
+  payload: UpsertReconciliationPayload,
+): Promise<ReconciliationRecord> {
+  const res = await apiPut<ReconciliationRecord | ApiSuccessEnvelope<ReconciliationRecord>>(
+    `/reconciliations/${id}`,
+    payload,
+  )
+  return unwrapEnvelope(res).data
+}
+
+export async function submitKeuanganInput(
+  id: number,
+  payload: KeuanganInputPayload,
+): Promise<ReconciliationRecord> {
+  const res = await apiPatch<ReconciliationRecord | ApiSuccessEnvelope<ReconciliationRecord>>(
+    `/reconciliations/${id}/keuangan-input`,
+    payload,
+  )
+  return unwrapEnvelope(res).data
+}
+
+export async function verifyKeuanganReconciliation(id: number): Promise<ReconciliationRecord> {
+  const res = await apiPost<ReconciliationRecord | ApiSuccessEnvelope<ReconciliationRecord>>(
+    `/reconciliations/${id}/verify-keuangan`,
+    {},
+  )
+  return unwrapEnvelope(res).data
+}
+
+export async function approveCasemixReconciliation(id: number): Promise<ReconciliationRecord> {
+  const res = await apiPost<ReconciliationRecord | ApiSuccessEnvelope<ReconciliationRecord>>(
+    `/reconciliations/${id}/approve-casemix`,
+    {},
+  )
+  return unwrapEnvelope(res).data
+}
+
+export async function reopenReconciliation(
+  id: number,
+  payload: ReopenReconciliationPayload,
+): Promise<ReconciliationRecord> {
+  const res = await apiPost<ReconciliationRecord | ApiSuccessEnvelope<ReconciliationRecord>>(
+    `/reconciliations/${id}/reopen`,
+    payload,
+  )
+  return unwrapEnvelope(res).data
+}
+
+export async function listAuditFindings(
+  query?: Record<string, string | number | boolean | null | undefined>,
+): Promise<AuditFinding[]> {
+  const res = await apiGet<unknown>('/audit-findings', query)
+  return unwrapList<AuditFinding>(res)
+}
+
+export async function createAuditFinding(
+  payload: CreateAuditFindingPayload,
+): Promise<AuditFinding> {
+  const res = await apiPost<AuditFinding | ApiSuccessEnvelope<AuditFinding>>(
+    '/audit-findings',
+    payload,
+  )
+  return unwrapEnvelope(res).data
+}
+
+export async function updateAuditFinding(
+  id: number,
+  payload: UpdateAuditFindingPayload,
+): Promise<AuditFinding> {
+  const res = await apiPatch<AuditFinding | ApiSuccessEnvelope<AuditFinding>>(
+    `/audit-findings/${id}`,
+    payload,
+  )
+  return unwrapEnvelope(res).data
+}
+
+export async function listCoderWorkload(
+  query?: Record<string, string | number | boolean | null | undefined>,
+): Promise<CoderWorkload[]> {
+  const res = await apiGet<unknown>('/coder-workload', query)
+  return unwrapList<CoderWorkload>(res)
+}
+
+export async function createCoderWorkload(
+  payload: CreateCoderWorkloadPayload,
+): Promise<CoderWorkload> {
+  const res = await apiPost<CoderWorkload | ApiSuccessEnvelope<CoderWorkload>>(
+    '/coder-workload',
+    payload,
+  )
+  return unwrapEnvelope(res).data
+}
+
+/**
+ * Direct CSV Export helper with HttpOnly cookie auth, 401 refresh retry,
+ * Blob download trigger, and friendly RBAC/network error handling.
+ */
+export async function downloadCsvExport(
+  endpoint: string,
+  filename: string,
+  query?: Record<string, string | number | boolean | null | undefined>,
+  skipAuthRefresh = false,
+): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(buildUrl(endpoint, query), {
+      method: 'GET',
+      credentials: 'include',
+      headers: {
+        Accept: 'text/csv, application/json',
+      },
+    })
+  } catch {
+    throw new ApiError(
+      0,
+      'NETWORK_ERROR',
+      'Gagal mengunduh CSV: tidak dapat terhubung ke server Casemix.',
+    )
+  }
+
+  if (response.status === 401 && !skipAuthRefresh && refreshHandler) {
+    const refreshed = await attemptTokenRefresh()
+    if (refreshed) {
+      return downloadCsvExport(endpoint, filename, query, true)
+    }
+  }
+
+  if (!response.ok) {
+    const contentType = response.headers.get('content-type') ?? ''
+    if (contentType.includes('application/json')) {
+      const errPayload = (await response.json().catch(() => null)) as ApiErrorEnvelope | null
+      if (errPayload?.error) {
+        throw new ApiError(
+          response.status,
+          errPayload.error.code || `HTTP_${response.status}`,
+          errPayload.error.message || response.statusText,
+          errPayload.error.details,
+        )
+      }
+    }
+    if (response.status === 403) {
+      throw new ApiError(
+        403,
+        'FORBIDDEN',
+        'Peran akun Anda tidak memiliki izin untuk mengekspor berkas CSV ini.',
+      )
+    }
+    if (response.status === 401) {
+      throw new ApiError(
+        401,
+        'UNAUTHORIZED',
+        'Sesi login telah berakhir. Silakan masuk kembali untuk mengekspor CSV.',
+      )
+    }
+    throw new ApiError(
+      response.status,
+      `HTTP_${response.status}`,
+      response.statusText || 'Gagal mengunduh berkas CSV dari server.',
+    )
+  }
+
+  const blob = await response.blob()
+  const objectUrl = URL.createObjectURL(blob)
+  try {
+    const link = document.createElement('a')
+    link.href = objectUrl
+    link.download = filename
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
 }

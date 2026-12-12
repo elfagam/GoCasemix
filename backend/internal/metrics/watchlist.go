@@ -24,14 +24,16 @@ type WatchlistResult struct {
 	Items         []WatchlistItem `json:"items"`
 }
 
-// WatchlistInput bundles Wave 1 & Wave 2 dashboard metrics for unified early-warning evaluation.
+// WatchlistInput bundles Wave 1, Wave 2, and Wave 3 dashboard metrics for unified early-warning evaluation.
 type WatchlistInput struct {
 	D01     D01Result
 	D03     D03Result
 	D04     D04Result
 	D05     D05Result
 	D08     D08Result
+	D10     D10Result
 	D12     D12Result
+	D13     D13Result
 	Targets Targets
 }
 
@@ -153,6 +155,44 @@ func EvaluateWatchlist(in WatchlistInput) WatchlistResult {
 			Description: fmt.Sprintf("Kepatuhan resume medis RI ≤ 24 jam sebesar %.2f%% di bawah target ≥ %.2f%%.",
 				*in.D12.KepatuhanResume24JamPct, in.Targets.Resume24hMinPct),
 			ActionTab: "documentation",
+		})
+	}
+
+	// 8. Piutang klaim melewati tanggal jatuh tempo BA (D10)
+	if in.D10.OverduePiutangCount > 0 {
+		items = append(items, WatchlistItem{
+			RuleCode:       "AR_OVERDUE",
+			Title:          "Piutang Klaim Lewat Tanggal Jatuh Tempo",
+			Severity:       SeverityCritical,
+			MetricValue:    float64(in.D10.OverduePiutangCount),
+			ThresholdValue: 0,
+			Unit:           "CALENDAR_DAYS",
+			Description: fmt.Sprintf("Terdapat %d periode piutang senilai %s melewati tanggal jatuh tempo pembayaran BA.",
+				in.D10.OverduePiutangCount, FormatIDR(in.D10.OverduePiutangNominal)),
+			ActionTab: "reconciliation",
+		})
+	}
+
+	// 9. Temuan audit mendekati atau melewati tenggat (D13)
+	if in.D13.LewatTenggatCount > 0 || in.D13.PeringatanDiniCount > 0 {
+		ewDays := in.Targets.EarlyWarningDays
+		if ewDays <= 0 {
+			ewDays = 14
+		}
+		sev := SeverityWarning
+		if in.D13.LewatTenggatCount > 0 {
+			sev = SeverityCritical
+		}
+		items = append(items, WatchlistItem{
+			RuleCode:       "FINDING_DUE_SOON",
+			Title:          "Temuan Audit Mendekati atau Melewati Tenggat",
+			Severity:       sev,
+			MetricValue:    float64(in.D13.LewatTenggatCount + in.D13.PeringatanDiniCount),
+			ThresholdValue: float64(ewDays),
+			Unit:           "CALENDAR_DAYS",
+			Description: fmt.Sprintf("Terdapat %d temuan melewati tenggat dan %d temuan dalam peringatan dini ≤ %d hari kalender (dampak terbuka %s).",
+				in.D13.LewatTenggatCount, in.D13.PeringatanDiniCount, ewDays, FormatIDR(in.D13.TotalNilaiDampakTerbuka)),
+			ActionTab: "audit-hr",
 		})
 	}
 

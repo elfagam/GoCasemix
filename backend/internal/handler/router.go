@@ -29,6 +29,9 @@ func NewRouter(deps RouterDeps) http.Handler {
 	authH := NewAuthHandler(deps.Repo, deps.Tokens, deps.Config.EnableIDRG)
 	dashH := NewDashboardHandler(deps.Repo, deps.Config.EnableIDRG)
 	opH := NewOperationalHandler(deps.Repo, deps.Engine, deps.Config.EnableIDRG)
+	reconH := NewReconciliationHandler(deps.Repo, deps.Config.EnableIDRG)
+	auditHRH := NewAuditHRHandler(deps.Repo, deps.Config.EnableIDRG)
+	exportH := NewExportHandler(deps.Repo)
 	settingsH := NewSettingsHandler(deps.Repo, deps.Engine, deps.Config.EnableIDRG)
 	syncH := NewSyncHandler(deps.Repo, deps.Engine, deps.Config.EnableIDRG)
 
@@ -99,6 +102,14 @@ func NewRouter(deps RouterDeps) http.Handler {
 		authMW(middleware.RequirePermission(auth.PermDashboardSummary)(smfMW(http.HandlerFunc(dashH.Watchlist)))),
 	)
 
+	// Wave 3 Dashboard endpoints (D10 Reconciliation & D13/D14 Audit & SDM)
+	mux.Handle("GET /api/v1/dashboard/reconciliation",
+		authMW(middleware.RequirePermission(auth.PermDashboardReconcile)(http.HandlerFunc(dashH.Reconciliation))),
+	)
+	mux.Handle("GET /api/v1/dashboard/audit-hr",
+		authMW(middleware.RequirePermission(auth.PermDashboardAuditSDM)(http.HandlerFunc(dashH.AuditHR))),
+	)
+
 	// Wave 2 Operational CRUD endpoints (Auth + RBAC + SMF Isolation + CSRF + Audit Logs)
 	opWriteMW := middleware.RequireRoles(auth.RoleKepalaPenjaminan, auth.RoleVerifikator, auth.RoleKoder)
 	auditWriteMW := middleware.RequireRoles(auth.RoleKepalaPenjaminan, auth.RoleVerifikator)
@@ -145,6 +156,75 @@ func NewRouter(deps RouterDeps) http.Handler {
 	)
 	mux.Handle("POST /api/v1/idrg-parallel",
 		authMW(opWriteMW(http.HandlerFunc(opH.CreateIDRGParallel))),
+	)
+
+	// Wave 3 Reconciliation State Machine (Strict Separation of Duties)
+	reconReadMW := middleware.RequireRoles(
+		auth.RoleDireksi, auth.RoleKepalaPenjaminan, auth.RoleVerifikator,
+		auth.RoleKeuangan, auth.RoleAdminIT, auth.RoleSPI,
+	)
+	reconCasemixWriteMW := middleware.RequireRoles(auth.RoleKepalaPenjaminan, auth.RoleVerifikator)
+	reconKeuanganMW := middleware.RequireRoles(auth.RoleKeuangan)
+	reconKepalaMW := middleware.RequireRoles(auth.RoleKepalaPenjaminan)
+
+	mux.Handle("GET /api/v1/reconciliations",
+		authMW(reconReadMW(http.HandlerFunc(reconH.List))),
+	)
+	mux.Handle("GET /api/v1/reconciliations/{id}",
+		authMW(reconReadMW(http.HandlerFunc(reconH.GetByID))),
+	)
+	mux.Handle("POST /api/v1/reconciliations",
+		authMW(reconCasemixWriteMW(http.HandlerFunc(reconH.Create))),
+	)
+	mux.Handle("PUT /api/v1/reconciliations/{id}",
+		authMW(reconCasemixWriteMW(http.HandlerFunc(reconH.Update))),
+	)
+	mux.Handle("PATCH /api/v1/reconciliations/{id}/keuangan-input",
+		authMW(reconKeuanganMW(http.HandlerFunc(reconH.KeuanganInput))),
+	)
+	mux.Handle("POST /api/v1/reconciliations/{id}/verify-keuangan",
+		authMW(reconKeuanganMW(http.HandlerFunc(reconH.VerifyKeuangan))),
+	)
+	mux.Handle("POST /api/v1/reconciliations/{id}/approve-casemix",
+		authMW(reconKepalaMW(http.HandlerFunc(reconH.ApproveCasemix))),
+	)
+	mux.Handle("POST /api/v1/reconciliations/{id}/reopen",
+		authMW(reconKepalaMW(http.HandlerFunc(reconH.Reopen))),
+	)
+
+	// Wave 3 Audit Findings (D13) & Coder Workload (D14)
+	mux.Handle("GET /api/v1/audit-findings",
+		authMW(middleware.RequirePermission(auth.PermDashboardAuditSDM)(http.HandlerFunc(auditHRH.ListAuditFindings))),
+	)
+	mux.Handle("POST /api/v1/audit-findings",
+		authMW(auditWriteMW(http.HandlerFunc(auditHRH.CreateAuditFinding))),
+	)
+	mux.Handle("PATCH /api/v1/audit-findings/{id}",
+		authMW(auditWriteMW(http.HandlerFunc(auditHRH.PatchAuditFinding))),
+	)
+
+	mux.Handle("GET /api/v1/coder-workload",
+		authMW(middleware.RequirePermission(auth.PermDashboardAuditSDM)(http.HandlerFunc(auditHRH.ListCoderWorkload))),
+	)
+	mux.Handle("POST /api/v1/coder-workload",
+		authMW(auditWriteMW(http.HandlerFunc(auditHRH.UpsertCoderWorkload))),
+	)
+	mux.Handle("PUT /api/v1/coder-workload",
+		authMW(auditWriteMW(http.HandlerFunc(auditHRH.UpsertCoderWorkload))),
+	)
+
+	// Wave 3 Zero-PII CSV Exports
+	exportFinMW := middleware.RequireRoles(auth.RoleDireksi, auth.RoleKepalaPenjaminan, auth.RoleKeuangan)
+	exportWatchlistMW := middleware.RequireRoles(auth.RoleDireksi, auth.RoleKepalaPenjaminan, auth.RoleVerifikator)
+
+	mux.Handle("GET /api/v1/exports/reconciliations.csv",
+		authMW(exportFinMW(http.HandlerFunc(exportH.ReconciliationsCSV))),
+	)
+	mux.Handle("GET /api/v1/exports/claims-summary.csv",
+		authMW(exportFinMW(http.HandlerFunc(exportH.ClaimsSummaryCSV))),
+	)
+	mux.Handle("GET /api/v1/exports/watchlist.csv",
+		authMW(exportWatchlistMW(http.HandlerFunc(exportH.WatchlistCSV))),
 	)
 
 	// Settings endpoints (Read: authenticated; Write: ADMIN_IT)

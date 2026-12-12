@@ -266,7 +266,7 @@ onMounted(() => {
           </span>
         </div>
         <p class="mt-1 text-[11px] text-slate-500">
-          Target Go-Live Q1 2027 · Gelombang 1 Aktif
+          Target Go-Live Q1 2027 · Gelombang 1–3 Aktif
         </p>
       </div>
     </aside>

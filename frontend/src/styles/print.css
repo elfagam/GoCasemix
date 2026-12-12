@@ -17,8 +17,15 @@
   .no-print,
   aside,
   nav,
-  button.no-print {
+  button.no-print,
+  [role='dialog'] {
     display: none !important;
+  }
+
+  .overflow-y-auto,
+  .overflow-x-auto {
+    overflow: visible !important;
+    max-height: none !important;
   }
 
   .print-only {
