@@ -483,6 +483,10 @@ func (r *MemoryRepository) QueryD08Queries(_ context.Context, filter DashboardFi
 		if !inPeriod && q.WaktuJawab != nil {
 			continue
 		}
+		var formatQuery string
+		if q.FormatQuery != nil {
+			formatQuery = *q.FormatQuery
+		}
 		out = append(out, metrics.D08QueryItem{
 			KodeDPJP:      q.KodeDPJP,
 			SMFCode:       q.SMFCode,
@@ -490,6 +494,7 @@ func (r *MemoryRepository) QueryD08Queries(_ context.Context, filter DashboardFi
 			WaktuJawab:    q.WaktuJawab,
 			DurasiJam:     q.DurasiJam,
 			KodeBerubah:   q.KodeBerubah,
+			FormatQuery:   formatQuery,
 			OutsidePeriod: !inPeriod,
 		})
 	}
@@ -656,6 +661,15 @@ func (r *MemoryRepository) UpdateClaimDispute(_ context.Context, rec ClaimDisput
 	return ClaimDisputeRecord{}, ErrNotFound
 }
 
+func cloneStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	cp := make([]string, len(in))
+	copy(cp, in)
+	return cp
+}
+
 func enrichDPJPQuery(q DPJPQueryRecord, slaHours int) DPJPQueryRecord {
 	if slaHours <= 0 {
 		slaHours = 48
@@ -666,6 +680,12 @@ func enrichDPJPQuery(q DPJPQueryRecord, slaHours int) DPJPQueryRecord {
 		ok := metrics.QueryWithinSLA(q.WaktuQuery, *q.WaktuJawab, slaHours)
 		q.TepatWaktu48j = &ok
 	}
+	q.OpsiJawaban = cloneStringSlice(q.OpsiJawaban)
+	fakta := ""
+	if q.FaktaKlinis != nil {
+		fakta = *q.FaktaKlinis
+	}
+	q.EthicsWarnings = metrics.LintQueryNeutrality(q.Isu, fakta, q.OpsiJawaban)
 	return q
 }
 

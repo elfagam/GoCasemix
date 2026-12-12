@@ -801,6 +801,7 @@ export async function fetchDpjpQueriesDashboard(
       terbuka_lewat_48j_count: data.d08?.terbuka_lewat_48j_count ?? 0,
       kode_berubah_count: data.d08?.kode_berubah_count ?? 0,
       by_dpjp: Array.isArray(data.d08?.by_dpjp) ? data.d08.by_dpjp : [],
+      by_format: Array.isArray(data.d08?.by_format) ? data.d08.by_format : [],
     },
     narrative: data.narrative ?? null,
     meta,
@@ -884,16 +885,32 @@ export async function updateDispute(
   return unwrapEnvelope(res).data
 }
 
+function normalizeDpjpQuery(raw: DPJPQuery): DPJPQuery {
+  return {
+    ...raw,
+    format_query: raw.format_query ?? null,
+    fakta_klinis: raw.fakta_klinis ?? null,
+    opsi_jawaban: Array.isArray(raw.opsi_jawaban)
+      ? raw.opsi_jawaban.map((item) => String(item))
+      : [],
+    jawaban_dpjp: raw.jawaban_dpjp ?? null,
+    etika_netral_confirmed: Boolean(raw.etika_netral_confirmed),
+    ethics_warnings: Array.isArray(raw.ethics_warnings)
+      ? raw.ethics_warnings.map((item) => String(item))
+      : [],
+  }
+}
+
 export async function listDpjpQueries(
   query?: Record<string, string | number | boolean | null | undefined>,
 ): Promise<DPJPQuery[]> {
   const res = await apiGet<unknown>('/dpjp-queries', query)
-  return unwrapList<DPJPQuery>(res)
+  return unwrapList<DPJPQuery>(res).map(normalizeDpjpQuery)
 }
 
 export async function createDpjpQuery(payload: CreateDPJPQueryPayload): Promise<DPJPQuery> {
   const res = await apiPost<DPJPQuery | ApiSuccessEnvelope<DPJPQuery>>('/dpjp-queries', payload)
-  return unwrapEnvelope(res).data
+  return normalizeDpjpQuery(unwrapEnvelope(res).data)
 }
 
 export async function updateDpjpQuery(
@@ -904,7 +921,7 @@ export async function updateDpjpQuery(
     `/dpjp-queries/${id}`,
     payload,
   )
-  return unwrapEnvelope(res).data
+  return normalizeDpjpQuery(unwrapEnvelope(res).data)
 }
 
 export async function listCodingAudits(

@@ -1,8 +1,21 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import type { EChartsCoreOption } from 'echarts'
-import { AlertCircle, CheckCircle2, MessageSquarePlus, RefreshCw, X } from 'lucide-vue-next'
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Lock,
+  MessageSquarePlus,
+  Plus,
+  Printer,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  X,
+} from 'lucide-vue-next'
 import BaseChart from '@/components/BaseChart.vue'
+import DpjpQueryPrintModal from '@/components/DpjpQueryPrintModal.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import KpiCard from '@/components/KpiCard.vue'
 import NarrativeCard from '@/components/NarrativeCard.vue'
@@ -14,13 +27,24 @@ import {
   listDpjpQueries,
   updateDpjpQuery,
 } from '@/lib/api'
-import { formatDecimal, formatInteger, formatPercent, formatSmfLabel } from '@/lib/format'
+import {
+  DPJP_QUERY_FORMATS,
+  ensureLockedNeutralOptions,
+  getDpjpFormatMeta,
+  lintQueryNeutrality,
+  LOCKED_NEUTRAL_OPTIONS,
+} from '@/lib/dpjpQueryToolkit'
+import {
+  formatDecimal, formatInteger, formatPercent, formatSmfLabel, formatWitaDateTime,
+  SHORT_MONTH_LABELS, witaInputDateTime,
+} from '@/lib/format'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import type {
   D08Result,
   D12DocumentationData,
   DPJPQuery,
+  DPJPQueryFormat,
   KpiTargetStatus,
   NarrativePayload,
   RoleCode,
@@ -49,68 +73,99 @@ const d12 = ref<D12DocumentationData | null>(null)
 const d08 = ref<D08Result | null>(null)
 const d08Narrative = ref<NarrativePayload | null>(null)
 const dpjpQueries = ref<DPJPQuery[]>([])
+let latestLoad = 0
 
 // Modals state
 const showCreateModal = ref(false)
 const answeringQuery = ref<DPJPQuery | null>(null)
+const printingQuery = ref<DPJPQuery | null>(null)
 const submitting = ref(false)
 const formError = ref<string | null>(null)
 
-function nowLocalDateTime(): string {
-  const d = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+function toIsoTimestamp(witaDateTime: string): string {
+  return new Date(`${witaDateTime}+08:00`).toISOString()
 }
 
-function toIsoTimestamp(localDateTime: string): string {
-  const parsed = new Date(localDateTime)
-  return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString()
-}
-
-function formatDateTimeId(iso: string | null | undefined): string {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString('id-ID', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-}
+const queryPeriodLabel = computed(() => {
+  const { tahun, bulan } = appStore.filters
+  return `${bulan ? SHORT_MONTH_LABELS[bulan - 1] : 'Jan–Des'} ${tahun}`
+})
 
 const createForm = reactive({
   no_sep: '',
   smf_code: '',
   kode_dpjp: '',
-  waktu_query: nowLocalDateTime(),
+  waktu_query: witaInputDateTime(),
+  format_query: 'FORMAT_A_TIDAK_SPESIFIK' as DPJPQueryFormat,
+  fakta_klinis: '',
   isu: '',
+  custom_opsi: [] as string[],
+  etika_netral_confirmed: false,
 })
 
 const answerForm = reactive({
-  waktu_jawab: nowLocalDateTime(),
+  waktu_jawab: witaInputDateTime(),
   kode_berubah: false,
+  jawaban_dpjp: '',
 })
 
+const selectedFormatMeta = computed(() => getDpjpFormatMeta(createForm.format_query))
+
+const ethicsWarnings = computed(() =>
+  lintQueryNeutrality(createForm.isu, createForm.fakta_klinis, createForm.custom_opsi),
+)
+
+const starterIsuSet = new Set(DPJP_QUERY_FORMATS.map((f) => f.starterIsu))
+const starterFaktaSet = new Set(DPJP_QUERY_FORMATS.map((f) => f.starterFakta))
+
+function applyFormatTemplate(format: DPJPQueryFormat, force = false): void {
+  createForm.format_query = format
+  const tpl = getDpjpFormatMeta(format)
+  if (!tpl) return
+
+  if (force || !createForm.isu.trim() || starterIsuSet.has(createForm.isu.trim())) {
+    createForm.isu = tpl.starterIsu
+  }
+  if (force || !createForm.fakta_klinis.trim() || starterFaktaSet.has(createForm.fakta_klinis.trim())) {
+    createForm.fakta_klinis = tpl.starterFakta
+  }
+  if (force || createForm.custom_opsi.length === 0) {
+    createForm.custom_opsi = [...tpl.starterOpsi]
+  }
+}
+
+function addCustomOption(): void {
+  createForm.custom_opsi.push('')
+}
+
+function removeCustomOption(index: number): void {
+  createForm.custom_opsi.splice(index, 1)
+}
+
 async function loadData(): Promise<void> {
+  const load = ++latestLoad
+  const filters = { ...appStore.filters }
   loading.value = true
   d08Loading.value = true
   listLoading.value = true
   errorMessage.value = null
+  d08.value = null
+  d08Narrative.value = null
+  dpjpQueries.value = []
 
   try {
     const listQuery = {
-      tahun: appStore.filters.tahun,
-      bulan: appStore.filters.bulan ?? undefined,
-      smf_code: appStore.filters.smf_code || undefined,
+      tahun: filters.tahun,
+      bulan: filters.bulan ?? undefined,
+      smf_code: filters.smf_code || undefined,
     }
 
     const [d12Res, d08Res, listRes] = await Promise.allSettled([
-      fetchDocumentation(appStore.filters),
-      fetchDpjpQueriesDashboard(appStore.filters),
+      fetchDocumentation(filters),
+      fetchDpjpQueriesDashboard(filters),
       listDpjpQueries(listQuery),
     ])
+    if (load !== latestLoad) return
 
     if (d12Res.status === 'fulfilled') {
       d12.value = d12Res.value
@@ -137,9 +192,11 @@ async function loadData(): Promise<void> {
       dpjpQueries.value = listRes.value
     }
   } finally {
-    loading.value = false
-    d08Loading.value = false
-    listLoading.value = false
+    if (load === latestLoad) {
+      loading.value = false
+      d08Loading.value = false
+      listLoading.value = false
+    }
   }
 }
 
@@ -397,7 +454,7 @@ const d08BarOption = computed<EChartsCoreOption | null>(() => {
           `<div>Total Query: <strong>${formatInteger(row.total_query)}</strong> · Terjawab: <strong>${formatInteger(row.terjawab_count)}</strong></div>`,
           `<div>Kepatuhan SLA ≤ ${slaHours.value}j: <strong>${formatPercent(row.kepatuhan_sla_pct)}</strong></div>`,
           `<div>Rata Durasi: <strong>${formatDecimal(row.rata_durasi_jam, 'jam')}</strong></div>`,
-          `<div>Terbuka &gt; 48j: <strong style="color:#be123c">${formatInteger(row.terbuka_lewat_48j_count)}</strong></div>`,
+          `<div>Terbuka &gt; ${slaHours.value} jam pada periode ini: <strong style="color:#be123c">${formatInteger(row.terbuka_lewat_48j_count)}</strong></div>`,
         ].join('')
       },
     },
@@ -451,8 +508,9 @@ function openCreateModal(): void {
     ? authStore.lockedSmfCode
     : appStore.filters.smf_code || appStore.smfOptions[0]?.value || 'PENYAKIT_DALAM'
   createForm.kode_dpjp = ''
-  createForm.waktu_query = nowLocalDateTime()
-  createForm.isu = ''
+  createForm.waktu_query = witaInputDateTime()
+  createForm.etika_netral_confirmed = false
+  applyFormatTemplate('FORMAT_A_TIDAK_SPESIFIK', true)
   showCreateModal.value = true
 }
 
@@ -467,17 +525,30 @@ async function submitCreateQuery(): Promise<void> {
     formError.value = 'No. SEP, SMF, Kode DPJP, dan isu klarifikasi wajib diisi.'
     return
   }
+  if (!createForm.etika_netral_confirmed) {
+    formError.value =
+      'Centang pernyataan Guardrail Etika Netral sebelum menyimpan query ke DPJP.'
+    return
+  }
   submitting.value = true
   try {
-    await createDpjpQuery({
+    const created = await createDpjpQuery({
       no_sep: createForm.no_sep.trim(),
       smf_code: createForm.smf_code,
       kode_dpjp: createForm.kode_dpjp.trim().toUpperCase(),
       waktu_query: toIsoTimestamp(createForm.waktu_query),
       isu: createForm.isu.trim(),
+      format_query: createForm.format_query,
+      fakta_klinis: createForm.fakta_klinis.trim() || null,
+      opsi_jawaban: ensureLockedNeutralOptions(createForm.custom_opsi),
+      etika_netral_confirmed: createForm.etika_netral_confirmed,
     })
     showCreateModal.value = false
-    feedbackMessage.value = 'Query klarifikasi DPJP berhasil dicatat.'
+    const warnCount = created.ethics_warnings?.length ?? 0
+    feedbackMessage.value =
+      warnCount > 0
+        ? `Query klarifikasi DPJP tersimpan (${warnCount} catatan pengingat etika netral — silakan tinjau sebelum mencetak/menyalin ke RME).`
+        : 'Query klarifikasi DPJP berhasil dicatat.'
     await loadData()
   } catch (err) {
     formError.value =
@@ -490,8 +561,9 @@ async function submitCreateQuery(): Promise<void> {
 function openAnswerModal(row: DPJPQuery): void {
   formError.value = null
   answeringQuery.value = row
-  answerForm.waktu_jawab = nowLocalDateTime()
+  answerForm.waktu_jawab = witaInputDateTime()
   answerForm.kode_berubah = Boolean(row.kode_berubah)
+  answerForm.jawaban_dpjp = row.jawaban_dpjp ?? ''
 }
 
 async function submitAnswerQuery(): Promise<void> {
@@ -502,6 +574,7 @@ async function submitAnswerQuery(): Promise<void> {
     await updateDpjpQuery(answeringQuery.value.id, {
       waktu_jawab: toIsoTimestamp(answerForm.waktu_jawab),
       kode_berubah: answerForm.kode_berubah,
+      jawaban_dpjp: answerForm.jawaban_dpjp.trim() || null,
     })
     answeringQuery.value = null
     feedbackMessage.value = 'Respons DPJP berhasil dicatat dan durasi SLA diperbarui.'
@@ -518,7 +591,7 @@ async function submitAnswerQuery(): Promise<void> {
 <template>
   <div class="space-y-6">
     <!-- Filter Bar (RI-only for D12) -->
-    <FilterBar :show-jenis-rawat="false" :loading="loading || d08Loading" @refresh="loadData()" />
+    <FilterBar :show-jenis-rawat="false" all-months-label="Semua Bulan" year-label="Tahun" :loading="loading || d08Loading" @refresh="loadData()" />
 
     <!-- Error / Feedback Alerts -->
     <div
@@ -559,20 +632,20 @@ async function submitAnswerQuery(): Promise<void> {
     <NarrativeCard
       :narrative="effectiveD08Narrative"
       title="Jawaban Singkat — Ketepatan Respons Query DPJP (D08)"
-      :subtitle="`Monitoring SLA respons klarifikasi klinis DPJP ≤ ${slaHours} jam (FRM-003 / REG-003 · Zero PII)`"
+      :subtitle="`Periode waktu kirim query ${queryPeriodLabel} · SLA ${slaHours} jam kontinu`"
       :loading="d08Loading"
     />
 
     <section class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <KpiCard
         code="D08"
-        :label="`Kepatuhan SLA ≤ ${slaHours} Jam`"
+        :label="`Respons Tepat Waktu ≤ ${slaHours} Jam`"
         :value="d08?.kepatuhan_sla_pct ?? null"
         format="percent"
         target-label="Target ≥ 85,00%"
         :status="d08SlaStatus"
         :delta-text="
-          d08 ? `${formatInteger(d08.tepat_waktu_sla_count)} / ${formatInteger(d08.terjawab_count)} terjawab` : null
+          d08 ? `${formatInteger(d08.tepat_waktu_sla_count)} dari ${formatInteger(d08.terjawab_count)} terjawab dalam periode` : null
         "
         :loading="d08Loading"
       />
@@ -587,11 +660,12 @@ async function submitAnswerQuery(): Promise<void> {
       />
       <KpiCard
         code="D08"
-        label="Query Terbuka > 48 Jam"
-        :value="d08?.terbuka_lewat_48j_count ?? null"
+        :label="`Backlog Terbuka > ${slaHours} Jam`"
+        :value="d08 && (d08.total_query || d08.open_backlog_count) ? d08.terbuka_lewat_48j_count : null"
         format="integer"
-        target-label="Target 0 query overdue"
-        :status="(d08?.terbuka_lewat_48j_count ?? 0) === 0 ? 'ON_TARGET' : 'BELOW_TARGET'"
+        target-label="Lintas periode dalam SMF terpilih"
+        :delta-text="d08?.backlog_as_of ? `${formatInteger(d08.open_backlog_count)} terbuka · ${formatWitaDateTime(d08.backlog_as_of)} WITA` : null"
+        :status="!d08 || !(d08.total_query || d08.open_backlog_count) ? 'NEUTRAL' : d08.terbuka_lewat_48j_count === 0 ? 'ON_TARGET' : 'BELOW_TARGET'"
         :delta-tone="(d08?.terbuka_lewat_48j_count ?? 0) > 0 ? 'negative' : 'neutral'"
         :loading="d08Loading"
       />
@@ -638,7 +712,7 @@ async function submitAnswerQuery(): Promise<void> {
                 <th class="px-3 py-2.5">DPJP / SMF</th>
                 <th class="px-3 py-2.5 text-right">Jawab/Total</th>
                 <th class="px-3 py-2.5 text-right">SLA %</th>
-                <th class="px-3 py-2.5 text-right">&gt; 48j</th>
+                <th class="px-3 py-2.5 text-right">&gt; {{ slaHours }} Jam (Periode)</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-100 bg-white text-slate-700">
@@ -692,7 +766,7 @@ async function submitAnswerQuery(): Promise<void> {
             Register Query DPJP (FRM-003 / REG-003 · Zero PII)
           </h3>
           <p class="text-xs text-slate-500">
-            Menampilkan <code class="font-mono">no_sep</code>, SMF, kode DPJP, isu klarifikasi, dan durasi respons.
+            Query dikirim pada {{ queryPeriodLabel }}, termasuk backlog terbuka dari luar periode. Waktu ditampilkan dalam WITA.
           </p>
         </div>
         <button
@@ -712,22 +786,23 @@ async function submitAnswerQuery(): Promise<void> {
             <tr>
               <th class="px-4 py-3">No. SEP</th>
               <th class="px-4 py-3">DPJP / SMF</th>
+              <th class="px-4 py-3">Format</th>
               <th class="px-4 py-3">Isu Klarifikasi</th>
-              <th class="px-4 py-3">Waktu Query</th>
-              <th class="px-4 py-3">Waktu Jawab</th>
+              <th class="px-4 py-3">Waktu Query (WITA)</th>
+              <th class="px-4 py-3">Waktu Jawab (WITA)</th>
               <th class="px-4 py-3 text-right">Durasi (Jam)</th>
               <th class="px-4 py-3 text-center">Kode Berubah</th>
-              <th v-if="canMutateQuery" class="no-print px-4 py-3 text-right">Aksi</th>
+              <th class="no-print px-4 py-3 text-right">Aksi</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100 bg-white text-slate-700">
             <tr v-if="listLoading && dpjpQueries.length === 0">
-              <td :colspan="canMutateQuery ? 8 : 7" class="px-4 py-6 text-center text-slate-500">
+              <td colspan="9" class="px-4 py-6 text-center text-slate-500">
                 Memuat register Query DPJP...
               </td>
             </tr>
             <tr v-else-if="dpjpQueries.length === 0">
-              <td :colspan="canMutateQuery ? 8 : 7" class="px-4 py-6 text-center text-slate-500">
+              <td colspan="9" class="px-4 py-6 text-center text-slate-500">
                 Belum ada catatan Query DPJP untuk filter ini.
               </td>
             </tr>
@@ -739,10 +814,37 @@ async function submitAnswerQuery(): Promise<void> {
                 <div class="font-mono text-[11px] font-bold text-slate-900">{{ row.kode_dpjp }}</div>
                 <div class="text-[10px] text-slate-500">{{ formatSmfLabel(row.smf_code) }}</div>
               </td>
-              <td class="px-4 py-2.5 font-medium text-slate-800">{{ row.isu }}</td>
-              <td class="px-4 py-2.5 tabular-nums text-[11px]">{{ formatDateTimeId(row.waktu_query) }}</td>
+              <td class="px-4 py-2.5">
+                <span
+                  v-if="getDpjpFormatMeta(row.format_query)"
+                  class="badge-pill border text-[10px] font-semibold"
+                  :class="getDpjpFormatMeta(row.format_query)?.badgeClass"
+                  :title="getDpjpFormatMeta(row.format_query)?.fullTitle"
+                >
+                  {{ getDpjpFormatMeta(row.format_query)?.shortLabel }}
+                </span>
+                <span
+                  v-else
+                  class="badge-pill border border-slate-200 bg-slate-50 text-[10px] font-medium text-slate-600"
+                >
+                  Umum
+                </span>
+              </td>
+              <td class="max-w-xs px-4 py-2.5">
+                <div class="font-medium text-slate-800">{{ row.isu }}</div>
+                <div
+                  v-if="row.jawaban_dpjp"
+                  class="mt-1 line-clamp-2 text-[10px] text-emerald-700"
+                >
+                  <strong>Jawab DPJP:</strong> {{ row.jawaban_dpjp }}
+                </div>
+              </td>
               <td class="px-4 py-2.5 tabular-nums text-[11px]">
-                <span v-if="row.waktu_jawab">{{ formatDateTimeId(row.waktu_jawab) }}</span>
+                {{ formatWitaDateTime(row.waktu_query) }}
+                <span v-if="row.outside_period" class="block text-amber-800">Backlog luar periode</span>
+              </td>
+              <td class="px-4 py-2.5 tabular-nums text-[11px]">
+                <span v-if="row.waktu_jawab">{{ formatWitaDateTime(row.waktu_jawab) }}</span>
                 <span v-else class="badge-pill bg-amber-50 text-[10px] font-semibold text-amber-800">
                   MENUNGGU
                 </span>
@@ -750,14 +852,12 @@ async function submitAnswerQuery(): Promise<void> {
               <td
                 class="px-4 py-2.5 text-right font-semibold tabular-nums"
                 :class="
-                  row.durasi_jam !== null && row.durasi_jam !== undefined
-                    ? row.durasi_jam <= slaHours
-                      ? 'text-emerald-700'
-                      : 'text-rose-700'
-                    : 'text-slate-400'
+                  row.tepat_waktu_48j === true ? 'text-emerald-700'
+                    : row.tepat_waktu_48j === false ? 'text-rose-700' : 'text-slate-400'
                 "
               >
                 {{ formatDecimal(row.durasi_jam) }}
+                <span v-if="row.tepat_waktu_48j === false" class="block text-[10px] font-medium">Lewat SLA</span>
               </td>
               <td class="px-4 py-2.5 text-center">
                 <span
@@ -774,14 +874,26 @@ async function submitAnswerQuery(): Promise<void> {
                 </span>
                 <span v-else class="text-slate-400">—</span>
               </td>
-              <td v-if="canMutateQuery" class="no-print px-4 py-2.5 text-right">
-                <button
-                  type="button"
-                  class="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-clinical-700 hover:bg-clinical-50"
-                  @click="openAnswerModal(row)"
-                >
-                  {{ row.waktu_jawab ? 'Ubah Jawab' : 'Catat Jawab' }}
-                </button>
+              <td class="no-print px-4 py-2.5 text-right">
+                <div class="inline-flex flex-wrap items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                    title="Cetak Lembar Query FRM-003 atau Salin Teks ke RME"
+                    @click="printingQuery = row"
+                  >
+                    <Printer class="h-3 w-3 text-slate-500" />
+                    <span>Cetak / Salin RME</span>
+                  </button>
+                  <button
+                    v-if="canMutateQuery"
+                    type="button"
+                    class="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-clinical-700 hover:bg-clinical-50"
+                    @click="openAnswerModal(row)"
+                  >
+                    {{ row.waktu_jawab ? 'Ubah Jawab' : 'Catat Jawab' }}
+                  </button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -939,23 +1051,67 @@ async function submitAnswerQuery(): Promise<void> {
       </div>
     </section>
 
-    <!-- Modal: Create DPJP Query -->
+    <!-- Modal: Create DPJP Query (Bonus 1 Format A/B/C + Guardrail Etika Netral) -->
     <div
       v-if="showCreateModal"
       class="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
     >
-      <div class="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl">
-        <div class="flex items-center justify-between border-b border-slate-200 pb-3">
-          <h3 class="text-sm font-bold text-slate-900">Buat Query Klarifikasi DPJP (FRM-003 · Zero PII)</h3>
+      <div class="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl bg-white shadow-xl">
+        <div class="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+          <div>
+            <h3 class="text-sm font-bold text-slate-900">
+              Buat Query Klarifikasi DPJP (FRM-003 · Zero PII)
+            </h3>
+            <p class="text-[11px] text-slate-500">
+              Pilih Format A/B/C standar koder iDRG · Tanpa data identitas pasien &amp; tanpa referensi tarif/severity.
+            </p>
+          </div>
           <button type="button" class="text-slate-400 hover:text-slate-700" @click="showCreateModal = false">
             <X class="h-4 w-4" />
           </button>
         </div>
 
-        <form class="mt-4 space-y-3 text-xs" @submit.prevent="submitCreateQuery">
-          <div v-if="formError" class="rounded-lg bg-rose-50 px-3 py-2 text-rose-700">
+        <form class="flex-1 space-y-4 overflow-y-auto px-5 py-4 text-xs" @submit.prevent="submitCreateQuery">
+          <div v-if="formError" class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700">
             {{ formError }}
           </div>
+
+          <!-- Format A / B / C Selector Pills -->
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <label class="block font-semibold text-slate-700">Template Format Query (Bonus 1)</label>
+              <button
+                type="button"
+                class="text-[11px] font-semibold text-clinical-700 hover:underline"
+                @click="applyFormatTemplate(createForm.format_query, true)"
+              >
+                Isi Ulang Contoh Template
+              </button>
+            </div>
+            <div class="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <button
+                v-for="fmt in DPJP_QUERY_FORMATS"
+                :key="fmt.code"
+                type="button"
+                class="rounded-lg border px-3 py-2 text-left transition"
+                :class="
+                  createForm.format_query === fmt.code
+                    ? 'border-clinical-500 bg-clinical-50/70 ring-1 ring-clinical-500'
+                    : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+                "
+                @click="applyFormatTemplate(fmt.code)"
+              >
+                <div class="flex items-center justify-between gap-1">
+                  <span class="font-bold text-slate-900">{{ fmt.pillTitle }}</span>
+                </div>
+                <p class="mt-1 text-[10px] leading-snug text-slate-500">
+                  {{ fmt.description }}
+                </p>
+              </button>
+            </div>
+          </div>
+
+          <!-- Metadata Grid -->
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label class="block font-semibold text-slate-700">No. SEP *</label>
@@ -991,7 +1147,7 @@ async function submitAnswerQuery(): Promise<void> {
               />
             </div>
             <div>
-              <label class="block font-semibold text-slate-700">Waktu Kirim Query *</label>
+              <label class="block font-semibold text-slate-700">Waktu Kirim Query (WITA) *</label>
               <input
                 v-model="createForm.waktu_query"
                 type="datetime-local"
@@ -1000,31 +1156,161 @@ async function submitAnswerQuery(): Promise<void> {
               />
             </div>
           </div>
+
+          <!-- Fakta Klinis Objektif -->
           <div>
-            <label class="block font-semibold text-slate-700">Isu Klarifikasi (Tanpa Data Identitas Pasien) *</label>
+            <label class="block font-semibold text-slate-700">
+              Fakta Klinis Objektif dari Rekam Medis (Tanpa PII)
+            </label>
             <textarea
-              v-model="createForm.isu"
-              rows="3"
-              required
-              placeholder="Contoh: Konfirmasi spesifikasi sepsis / komorbid gagal ginjal akut pada resume"
+              v-model="createForm.fakta_klinis"
+              rows="2"
+              placeholder="Tuliskan temuan objektif dari resume, CPPT, hasil lab/radiologi, atau terapi..."
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
             />
           </div>
-          <div class="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              class="rounded-lg border border-slate-300 px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
-              @click="showCreateModal = false"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              :disabled="submitting"
-              class="rounded-lg bg-clinical-600 px-4 py-2 font-semibold text-white hover:bg-clinical-700 disabled:opacity-60"
-            >
-              {{ submitting ? 'Menyimpan...' : 'Simpan Query' }}
-            </button>
+
+          <!-- Pertanyaan / Isu Klarifikasi Netral -->
+          <div>
+            <label class="block font-semibold text-slate-700">
+              Pertanyaan / Isu Klarifikasi Netral *
+            </label>
+            <textarea
+              v-model="createForm.isu"
+              rows="2"
+              required
+              placeholder="Contoh: Mohon klarifikasi spesifikasi klinis diagnosis yang tertulis pada resume medis"
+              class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            />
+          </div>
+
+          <!-- Opsi Jawaban Klinis Netral -->
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <label class="block font-semibold text-slate-700">
+                Opsi Jawaban Klinis Netral untuk DPJP
+              </label>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                @click="addCustomOption()"
+              >
+                <Plus class="h-3 w-3" />
+                Tambah Opsi
+              </button>
+            </div>
+            <div class="mt-1.5 space-y-2">
+              <div
+                v-for="(_, idx) in createForm.custom_opsi"
+                :key="idx"
+                class="flex items-center gap-2"
+              >
+                <input
+                  v-model="createForm.custom_opsi[idx]"
+                  type="text"
+                  :placeholder="`Opsi klinis netral ${idx + 1}`"
+                  class="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  aria-label="Hapus opsi"
+                  class="rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                  @click="removeCustomOption(idx)"
+                >
+                  <Trash2 class="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <!-- Locked Neutral Options -->
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-1.5">
+                <p class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                  Opsi Terbuka Wajib (Otomatis Disertakan — Terkunci)
+                </p>
+                <div
+                  v-for="lockedOpt in LOCKED_NEUTRAL_OPTIONS"
+                  :key="lockedOpt"
+                  class="flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-700"
+                >
+                  <span class="flex items-center gap-1.5">
+                    <Lock class="h-3 w-3 text-slate-400" />
+                    <span>{{ lockedOpt }}</span>
+                  </span>
+                  <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+                    Terkunci
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Real-Time Guardrail Etika Netral Warning Banner -->
+          <div
+            v-if="ethicsWarnings.length > 0"
+            role="alert"
+            class="rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-900"
+          >
+            <div class="flex items-start gap-2">
+              <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <div class="space-y-1">
+                <p class="text-xs font-bold">
+                  Peringatan Guardrail Etika Netral ({{ ethicsWarnings.length }} temuan)
+                </p>
+                <p class="text-[11px] text-amber-800">
+                  Terdeteksi istilah finansial/severity yang berisiko dianggap <em>leading query</em>. Mohon ubah redaksi agar murni berbasis fakta klinis:
+                </p>
+                <ul class="list-disc pl-4 text-[11px] space-y-0.5">
+                  <li v-for="w in ethicsWarnings" :key="w.term">
+                    <strong>{{ w.term }}:</strong> {{ w.message }}
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- Required Etika Netral Confirmation Checkbox -->
+          <label
+            class="flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs transition"
+            :class="
+              createForm.etika_netral_confirmed
+                ? 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
+                : 'border-slate-200 bg-slate-50 text-slate-700'
+            "
+          >
+            <input
+              v-model="createForm.etika_netral_confirmed"
+              type="checkbox"
+              required
+              class="mt-0.5 h-4 w-4 rounded border-slate-300 text-clinical-600 focus:ring-clinical-500"
+            />
+            <span class="leading-snug">
+              <span class="inline-flex items-center gap-1 font-semibold">
+                <ShieldCheck class="h-3.5 w-3.5 text-emerald-600" />
+                Konfirmasi Guardrail Etika Netral *:
+              </span>
+              Saya memastikan query ini netral, berbasis fakta klinis, dan tidak menyebut nilai klaim/severity.
+            </span>
+          </label>
+
+          <div class="flex items-center justify-between gap-2 border-t border-slate-200 pt-3">
+            <span class="text-[10px] text-slate-500">
+              Format aktif: <strong>{{ selectedFormatMeta?.shortLabel ?? 'Format A' }}</strong> · Zero-PII
+            </span>
+            <div class="flex gap-2">
+              <button
+                type="button"
+                class="rounded-lg border border-slate-300 px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                @click="showCreateModal = false"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                :disabled="submitting || !createForm.etika_netral_confirmed"
+                class="rounded-lg bg-clinical-600 px-4 py-2 font-semibold text-white hover:bg-clinical-700 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {{ submitting ? 'Menyimpan...' : 'Simpan Query' }}
+              </button>
+            </div>
           </div>
         </form>
       </div>
@@ -1035,7 +1321,7 @@ async function submitAnswerQuery(): Promise<void> {
       v-if="answeringQuery"
       class="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
     >
-      <div class="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
+      <div class="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl">
         <div class="flex items-center justify-between border-b border-slate-200 pb-3">
           <h3 class="text-sm font-bold text-slate-900">
             Catat Jawaban DPJP · <span class="font-mono">{{ answeringQuery.no_sep }}</span>
@@ -1049,16 +1335,39 @@ async function submitAnswerQuery(): Promise<void> {
           <div v-if="formError" class="rounded-lg bg-rose-50 px-3 py-2 text-rose-700">
             {{ formError }}
           </div>
-          <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px] text-slate-700">
-            <div><strong>DPJP:</strong> {{ answeringQuery.kode_dpjp }} ({{ formatSmfLabel(answeringQuery.smf_code) }})</div>
-            <div class="mt-1"><strong>Isu:</strong> {{ answeringQuery.isu }}</div>
+          <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px] text-slate-700 space-y-1">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span><strong>DPJP:</strong> {{ answeringQuery.kode_dpjp }} ({{ formatSmfLabel(answeringQuery.smf_code) }})</span>
+              <span
+                v-if="getDpjpFormatMeta(answeringQuery.format_query)"
+                class="badge-pill border text-[10px] font-semibold"
+                :class="getDpjpFormatMeta(answeringQuery.format_query)?.badgeClass"
+              >
+                {{ getDpjpFormatMeta(answeringQuery.format_query)?.shortLabel }}
+              </span>
+            </div>
+            <div v-if="answeringQuery.fakta_klinis">
+              <strong>Fakta Klinis:</strong> {{ answeringQuery.fakta_klinis }}
+            </div>
+            <div><strong>Isu:</strong> {{ answeringQuery.isu }}</div>
           </div>
           <div>
-            <label class="block font-semibold text-slate-700">Waktu Jawab DPJP *</label>
+            <label class="block font-semibold text-slate-700">Waktu Jawab DPJP (WITA) *</label>
             <input
               v-model="answerForm.waktu_jawab"
               type="datetime-local"
               required
+              class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            />
+          </div>
+          <div>
+            <label class="block font-semibold text-slate-700">
+              Ringkasan Jawaban Klinis DPJP (Tanpa PII)
+            </label>
+            <textarea
+              v-model="answerForm.jawaban_dpjp"
+              rows="3"
+              placeholder="Contoh: DPJP mengonfirmasi diagnosis sepsis bakterial dengan gagal ginjal akut stadium 2 dan telah menambahkan addendum pada resume medis."
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
             />
           </div>
@@ -1089,5 +1398,8 @@ async function submitAnswerQuery(): Promise<void> {
         </form>
       </div>
     </div>
+
+    <!-- Modal: Print / Copy Lembar Query DPJP (FRM-003 Zero-PII) -->
+    <DpjpQueryPrintModal :query="printingQuery" @close="printingQuery = null" />
   </div>
 </template>

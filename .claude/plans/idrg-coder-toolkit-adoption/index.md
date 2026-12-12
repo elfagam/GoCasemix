@@ -183,16 +183,16 @@ File migrasi:
 ### Phase 3: Modul C — Format Query DPJP A/B/C, Guardrail Etika Netral & Cetak Lembar Query (D08)
 **Tujuan**: Menstandarkan kualitas query klarifikasi klinis ke DPJP sesuai Bonus 1 (Format A/B/C), mencegah *leading query* secara proaktif, dan memudahkan distribusi ke RME/DPJP.
 
-- [ ] **3.1 Backend Schema Mapping & Ethics Linter (`backend/internal/metrics/query_ethics.go`)**:
+- [x] **3.1 Backend Schema Mapping & Ethics Linter (`backend/internal/metrics/query_ethics.go`)**:
   - Perluas `DPJPQueryRecord` di `repository.go`, `postgres_w2.go`, `memory_w2.go` dengan `FormatQuery`, `FaktaKlinis`, `OpsiJawaban`, `JawabanDPJP`, `EtikaNetralConfirmed`.
   - Implementasikan fungsi deterministik `LintQueryNeutrality(isu, faktaKlinis string, opsi []string) []string` yang mendeteksi kata/frasa non-netral (`tarif`, `rupiah`, `severity`, `naik kelas`, `upgrade`, `klaim lebih tinggi`, `biaya naik`, `cbg lebih tinggi`) dan mengembalikan peringatan edukatif.
   - Auto-ensure pada backend/frontend bahwa `opsi_jawaban` terstruktur selalu mencakup opsi terbuka *"Lainnya (mohon sebutkan)"* dan *"Tidak dapat ditentukan secara klinis"*.
   - Perluas `ComputeD08` (`backend/internal/metrics/d08.go`) dengan distribusi per `format_query` (`Format A/B/C`).
-- [ ] **3.2 Frontend `QueryDpjpView.vue` + `DpjpQueryPrintModal.vue`**:
+- [x] **3.2 Frontend `QueryDpjpView.vue` + `DpjpQueryPrintModal.vue`**:
   - Upgrade modal **Buat Query Klarifikasi DPJP (FRM-003)** dengan pemilih template **Format A (Diagnosis Tidak Spesifik)**, **Format B (Temuan/Terapi Tanpa Diagnosis)**, dan **Format C (Dokumentasi Bertentangan)**.
   - Tambahkan input `Fakta Klinis Objektif`, daftar dinamis `Opsi Klinis Netral` (+2 opsi netral terkunci), banner **Guardrail Etika Netral** real-time, dan checkbox konfirmasi *"Saya memastikan query ini netral dan berbasis fakta klinis"*.
   - Tambahkan komponen **`DpjpQueryPrintModal.vue`**: tampilan cetak resmi FRM-003 + tombol **"Salin Teks untuk RME"** (Zero-PII, menyertakan `No. RM: ________` kosong untuk diisi di RME).
-- [ ] **3.3 Acceptance Gate Phase 3**: `go test ./internal/metrics/... ./internal/handler/...` hijau; linter etika menangkap seluruh kata terlarang; cetak & copy-to-clipboard bekerja bersih tanpa kebocoran PII.
+- [x] **3.3 Acceptance Gate Phase 3**: `go test ./internal/metrics/... ./internal/handler/...` hijau; linter etika menangkap seluruh kata terlarang; cetak & copy-to-clipboard bekerja bersih tanpa kebocoran PII.
 
 ### Phase 4: Modul A — Kit Self-Audit 8 Butir Pre-Submit & Excel Import/Export (D05 Companion)
 **Tujuan**: Memungkinkan koder melakukan self-audit 8 butir sebelum kirim klaim dan menampilkan analitik pembelajaran non-punitif di `KodingIdrgView.vue`.

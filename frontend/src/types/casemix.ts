@@ -728,6 +728,16 @@ export interface D08DPJPMetric {
   terbuka_lewat_48j_count: number
 }
 
+export type DPJPQueryFormat =
+  | 'FORMAT_A_TIDAK_SPESIFIK'
+  | 'FORMAT_B_TEMUAN_TANPA_DIAGNOSIS'
+  | 'FORMAT_C_BERTENTANGAN'
+
+export interface D08FormatMetric {
+  format_query: DPJPQueryFormat | string
+  count: number
+}
+
 export interface D08Result {
   backlog_as_of: string
   open_backlog_count: number
@@ -740,6 +750,7 @@ export interface D08Result {
   terbuka_lewat_48j_count: number
   kode_berubah_count: number
   by_dpjp: D08DPJPMetric[]
+  by_format?: D08FormatMetric[]
 }
 
 export interface BackendDpjpQueriesPayload {
@@ -893,6 +904,12 @@ export interface DPJPQuery {
   smf_code: string
   kode_dpjp: string
   isu: string
+  format_query?: DPJPQueryFormat | null
+  fakta_klinis?: string | null
+  opsi_jawaban?: string[] | null
+  jawaban_dpjp?: string | null
+  etika_netral_confirmed?: boolean
+  ethics_warnings?: string[]
   waktu_jawab?: string | null
   kode_berubah?: boolean | null
   durasi_jam?: number | null
@@ -908,11 +925,16 @@ export interface CreateDPJPQueryPayload {
   smf_code: string
   kode_dpjp: string
   isu: string
+  format_query?: DPJPQueryFormat | null
+  fakta_klinis?: string | null
+  opsi_jawaban?: string[]
+  etika_netral_confirmed?: boolean
 }
 
 export interface UpdateDPJPQueryPayload {
   waktu_jawab: string
   kode_berubah: boolean
+  jawaban_dpjp?: string | null
 }
 
 export interface CodingAudit {

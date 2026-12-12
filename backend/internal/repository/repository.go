@@ -158,20 +158,26 @@ type ClaimDisputeRecord struct {
 
 // DPJPQueryRecord represents a row in dpjp_queries (Zero PII).
 type DPJPQueryRecord struct {
-	OutsidePeriod bool       `json:"outside_period"`
-	ID            int64      `json:"id"`
-	NoSEP         string     `json:"no_sep"`
-	WaktuQuery    time.Time  `json:"waktu_query"`
-	SMFCode       string     `json:"smf_code"`
-	KodeDPJP      string     `json:"kode_dpjp"`
-	Isu           string     `json:"isu"`
-	WaktuJawab    *time.Time `json:"waktu_jawab,omitempty"`
-	KodeBerubah   *bool      `json:"kode_berubah,omitempty"`
-	DurasiJam     *float64   `json:"durasi_jam,omitempty"`
-	TepatWaktu48j *bool      `json:"tepat_waktu_48j,omitempty"`
-	CreatedBy     *int64     `json:"created_by,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	OutsidePeriod        bool       `json:"outside_period"`
+	ID                   int64      `json:"id"`
+	NoSEP                string     `json:"no_sep"`
+	WaktuQuery           time.Time  `json:"waktu_query"`
+	SMFCode              string     `json:"smf_code"`
+	KodeDPJP             string     `json:"kode_dpjp"`
+	Isu                  string     `json:"isu"`
+	FormatQuery          *string    `json:"format_query,omitempty"`
+	FaktaKlinis          *string    `json:"fakta_klinis,omitempty"`
+	OpsiJawaban          []string   `json:"opsi_jawaban,omitempty"`
+	JawabanDPJP          *string    `json:"jawaban_dpjp,omitempty"`
+	EtikaNetralConfirmed bool       `json:"etika_netral_confirmed"`
+	EthicsWarnings       []string   `json:"ethics_warnings,omitempty"`
+	WaktuJawab           *time.Time `json:"waktu_jawab,omitempty"`
+	KodeBerubah          *bool      `json:"kode_berubah,omitempty"`
+	DurasiJam            *float64   `json:"durasi_jam,omitempty"`
+	TepatWaktu48j        *bool      `json:"tepat_waktu_48j,omitempty"`
+	CreatedBy            *int64     `json:"created_by,omitempty"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
 }
 
 // CodingAuditRecord represents a row in coding_audits (with required smf_code per C1).

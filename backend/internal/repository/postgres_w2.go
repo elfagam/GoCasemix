@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -337,7 +338,8 @@ func (r *PostgresRepository) QueryD08Queries(ctx context.Context, filter Dashboa
 		where += fmt.Sprintf(" AND smf_code = $%d", len(args))
 	}
 	q := `
-		SELECT kode_dpjp, smf_code, waktu_query, waktu_jawab, durasi_jam::float8, kode_berubah, NOT ` + period + `
+		SELECT kode_dpjp, smf_code, waktu_query, waktu_jawab, durasi_jam::float8, kode_berubah,
+		       COALESCE(format_query, ''), NOT ` + period + `
 		FROM dpjp_queries` + where
 	rows, err := r.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -348,7 +350,7 @@ func (r *PostgresRepository) QueryD08Queries(ctx context.Context, filter Dashboa
 	var out []metrics.D08QueryItem
 	for rows.Next() {
 		var it metrics.D08QueryItem
-		if err := rows.Scan(&it.KodeDPJP, &it.SMFCode, &it.WaktuQuery, &it.WaktuJawab, &it.DurasiJam, &it.KodeBerubah, &it.OutsidePeriod); err != nil {
+		if err := rows.Scan(&it.KodeDPJP, &it.SMFCode, &it.WaktuQuery, &it.WaktuJawab, &it.DurasiJam, &it.KodeBerubah, &it.FormatQuery, &it.OutsidePeriod); err != nil {
 			return nil, err
 		}
 		out = append(out, it)
@@ -625,6 +627,24 @@ func (r *PostgresRepository) UpdateClaimDispute(ctx context.Context, rec ClaimDi
 	return rec, err
 }
 
+func marshalOpsiJawaban(opsi []string) ([]byte, error) {
+	if len(opsi) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(opsi)
+}
+
+func unmarshalOpsiJawaban(raw []byte) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var out []string
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (r *PostgresRepository) ListDPJPQueries(ctx context.Context, filter OperationalFilter, slaHours int) ([]DPJPQueryRecord, error) {
 	var conds []string
 	var args []any
@@ -644,6 +664,7 @@ func (r *PostgresRepository) ListDPJPQueries(ctx context.Context, filter Operati
 	where := " WHERE " + strings.Join(conds, " AND ")
 	q := `
 		SELECT id, no_sep, waktu_query, smf_code, kode_dpjp, isu,
+		       format_query, fakta_klinis, opsi_jawaban, jawaban_dpjp, etika_netral_confirmed,
 		       waktu_jawab, kode_berubah, durasi_jam::float8, created_by, created_at, updated_at, NOT ` + period + `
 		FROM dpjp_queries
 	` + where + ` ORDER BY id DESC`
@@ -656,12 +677,19 @@ func (r *PostgresRepository) ListDPJPQueries(ctx context.Context, filter Operati
 	var out []DPJPQueryRecord
 	for rows.Next() {
 		var rec DPJPQueryRecord
+		var opsiRaw []byte
 		if err := rows.Scan(
 			&rec.ID, &rec.NoSEP, &rec.WaktuQuery, &rec.SMFCode, &rec.KodeDPJP, &rec.Isu,
+			&rec.FormatQuery, &rec.FaktaKlinis, &opsiRaw, &rec.JawabanDPJP, &rec.EtikaNetralConfirmed,
 			&rec.WaktuJawab, &rec.KodeBerubah, &rec.DurasiJam, &rec.CreatedBy, &rec.CreatedAt, &rec.UpdatedAt, &rec.OutsidePeriod,
 		); err != nil {
 			return nil, err
 		}
+		opsi, err := unmarshalOpsiJawaban(opsiRaw)
+		if err != nil {
+			return nil, err
+		}
+		rec.OpsiJawaban = opsi
 		out = append(out, enrichDPJPQuery(rec, slaHours))
 	}
 	return out, rows.Err()
@@ -670,13 +698,16 @@ func (r *PostgresRepository) ListDPJPQueries(ctx context.Context, filter Operati
 func (r *PostgresRepository) GetDPJPQueryByID(ctx context.Context, id int64, slaHours int) (*DPJPQueryRecord, error) {
 	const q = `
 		SELECT id, no_sep, waktu_query, smf_code, kode_dpjp, isu,
+		       format_query, fakta_klinis, opsi_jawaban, jawaban_dpjp, etika_netral_confirmed,
 		       waktu_jawab, kode_berubah, durasi_jam::float8, created_by, created_at, updated_at
 		FROM dpjp_queries
 		WHERE id = $1
 	`
 	var rec DPJPQueryRecord
+	var opsiRaw []byte
 	err := r.pool.QueryRow(ctx, q, id).Scan(
 		&rec.ID, &rec.NoSEP, &rec.WaktuQuery, &rec.SMFCode, &rec.KodeDPJP, &rec.Isu,
+		&rec.FormatQuery, &rec.FaktaKlinis, &opsiRaw, &rec.JawabanDPJP, &rec.EtikaNetralConfirmed,
 		&rec.WaktuJawab, &rec.KodeBerubah, &rec.DurasiJam, &rec.CreatedBy, &rec.CreatedAt, &rec.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -685,21 +716,36 @@ func (r *PostgresRepository) GetDPJPQueryByID(ctx context.Context, id int64, sla
 	if err != nil {
 		return nil, err
 	}
+	opsi, err := unmarshalOpsiJawaban(opsiRaw)
+	if err != nil {
+		return nil, err
+	}
+	rec.OpsiJawaban = opsi
 	rec = enrichDPJPQuery(rec, slaHours)
 	return &rec, nil
 }
 
 func (r *PostgresRepository) CreateDPJPQuery(ctx context.Context, rec DPJPQueryRecord, slaHours int) (DPJPQueryRecord, error) {
 	const q = `
-		INSERT INTO dpjp_queries (no_sep, waktu_query, smf_code, kode_dpjp, isu, waktu_jawab, kode_berubah, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+		INSERT INTO dpjp_queries (
+			no_sep, waktu_query, smf_code, kode_dpjp, isu,
+			format_query, fakta_klinis, opsi_jawaban, jawaban_dpjp, etika_netral_confirmed,
+			waktu_jawab, kode_berubah, created_by
+		)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 		RETURNING id, durasi_jam::float8, created_at, updated_at
 	`
 	if rec.WaktuQuery.IsZero() {
 		rec.WaktuQuery = time.Now().UTC()
 	}
-	err := r.pool.QueryRow(ctx, q,
-		rec.NoSEP, rec.WaktuQuery, rec.SMFCode, rec.KodeDPJP, rec.Isu, rec.WaktuJawab, rec.KodeBerubah, rec.CreatedBy,
+	opsiRaw, err := marshalOpsiJawaban(rec.OpsiJawaban)
+	if err != nil {
+		return DPJPQueryRecord{}, err
+	}
+	err = r.pool.QueryRow(ctx, q,
+		rec.NoSEP, rec.WaktuQuery, rec.SMFCode, rec.KodeDPJP, rec.Isu,
+		rec.FormatQuery, rec.FaktaKlinis, opsiRaw, rec.JawabanDPJP, rec.EtikaNetralConfirmed,
+		rec.WaktuJawab, rec.KodeBerubah, rec.CreatedBy,
 	).Scan(&rec.ID, &rec.DurasiJam, &rec.CreatedAt, &rec.UpdatedAt)
 	if err != nil {
 		return DPJPQueryRecord{}, err
@@ -713,11 +759,23 @@ func (r *PostgresRepository) UpdateDPJPQuery(ctx context.Context, rec DPJPQueryR
 			waktu_jawab = $2,
 			kode_berubah = $3,
 			isu = $4,
+			format_query = $5,
+			fakta_klinis = $6,
+			opsi_jawaban = $7,
+			jawaban_dpjp = $8,
+			etika_netral_confirmed = $9,
 			updated_at = NOW()
 		WHERE id = $1
 		RETURNING durasi_jam::float8, updated_at
 	`
-	err := r.pool.QueryRow(ctx, q, rec.ID, rec.WaktuJawab, rec.KodeBerubah, rec.Isu).Scan(&rec.DurasiJam, &rec.UpdatedAt)
+	opsiRaw, err := marshalOpsiJawaban(rec.OpsiJawaban)
+	if err != nil {
+		return DPJPQueryRecord{}, err
+	}
+	err = r.pool.QueryRow(ctx, q,
+		rec.ID, rec.WaktuJawab, rec.KodeBerubah, rec.Isu,
+		rec.FormatQuery, rec.FaktaKlinis, opsiRaw, rec.JawabanDPJP, rec.EtikaNetralConfirmed,
+	).Scan(&rec.DurasiJam, &rec.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DPJPQueryRecord{}, ErrNotFound
 	}

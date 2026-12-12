@@ -8,12 +8,20 @@ import (
 
 // D08QueryItem represents a single dpjp_queries record for dynamic SLA & >48h open evaluation.
 type D08QueryItem struct {
-	KodeDPJP    string
-	SMFCode     string
-	WaktuQuery  time.Time
-	WaktuJawab  *time.Time
-	DurasiJam   *float64 // optional precomputed duration; computed from WaktuJawab-WaktuQuery when nil
-	KodeBerubah *bool
+	KodeDPJP      string
+	SMFCode       string
+	WaktuQuery    time.Time
+	WaktuJawab    *time.Time
+	DurasiJam     *float64 // optional precomputed duration; computed from WaktuJawab-WaktuQuery when nil
+	KodeBerubah   *bool
+	FormatQuery   string // optional Bonus 1 structured format (FORMAT_A/B/C)
+	OutsidePeriod bool   // open backlog from outside the selected reporting period
+}
+
+// D08FormatQueryMetric aggregates DPJP queries by Bonus 1 structured format (Modul C).
+type D08FormatQueryMetric struct {
+	FormatQuery string `json:"format_query"`
+	Count       int64  `json:"count"`
 }
 
 // D08DPJPMetric holds D08 SLA metrics aggregated per (kode_dpjp, smf_code).
@@ -29,6 +37,8 @@ type D08DPJPMetric struct {
 
 // D08Result is the complete D08 DPJP Query SLA response payload.
 type D08Result struct {
+	BacklogAsOf          time.Time       `json:"backlog_as_of"`
+	OpenBacklogCount     int64           `json:"open_backlog_count"`
 	SLAHours             int             `json:"sla_hours"`
 	TotalQuery           int64           `json:"total_query"`
 	TerjawabCount        int64           `json:"terjawab_count"`
@@ -36,9 +46,15 @@ type D08Result struct {
 	KepatuhanSLAPct      *float64        `json:"kepatuhan_sla_pct"`
 	RataDurasiJam        *float64        `json:"rata_durasi_jam"`
 	TerbukaLewat48jCount int64           `json:"terbuka_lewat_48j_count"`
-	KodeBerubahCount     int64           `json:"kode_berubah_count"`
-	RasioKodeBerubahPct  *float64        `json:"rasio_kode_berubah_pct"`
-	ByDPJP               []D08DPJPMetric `json:"by_dpjp"`
+	KodeBerubahCount     int64                  `json:"kode_berubah_count"`
+	RasioKodeBerubahPct  *float64               `json:"rasio_kode_berubah_pct"`
+	ByDPJP               []D08DPJPMetric        `json:"by_dpjp"`
+	ByFormatQuery        []D08FormatQueryMetric `json:"by_format_query"`
+}
+
+// QueryWithinSLA compares instants before durations are rounded for display.
+func QueryWithinSLA(start, end time.Time, slaHours int) bool {
+	return !end.After(start.Add(time.Duration(slaHours) * time.Hour))
 }
 
 // ComputeQueryDurationHours calculates continuous hours between waktuQuery and waktuJawab rounded Half-Up to 2 decimals.
@@ -55,8 +71,6 @@ func ComputeD08(queries []D08QueryItem, slaHours int, now time.Time) D08Result {
 	if slaHours <= 0 {
 		slaHours = 48
 	}
-	slaThreshold := float64(slaHours)
-
 	type dpjpKey struct {
 		kodeDPJP string
 		smfCode  string
@@ -72,11 +86,26 @@ func ComputeD08(queries []D08QueryItem, slaHours int, now time.Time) D08Result {
 	}
 
 	grouped := make(map[dpjpKey]*dpjpAgg)
-	var totalQuery, terjawabCount, tepatWaktuCount, terbukaLewat48j, kodeBerubahCount int64
+	formatCounts := make(map[string]int64)
+	var totalQuery, terjawabCount, tepatWaktuCount, terbukaLewat48j, kodeBerubahCount, openBacklog int64
 	var sumDurasiJam float64
 
 	for _, q := range queries {
+		open := q.WaktuJawab == nil
+		overdue := open && !QueryWithinSLA(q.WaktuQuery, now, slaHours)
+		if open {
+			openBacklog++
+		}
+		if overdue {
+			terbukaLewat48j++
+		}
+		if q.OutsidePeriod {
+			continue
+		}
 		totalQuery++
+		if q.FormatQuery != "" {
+			formatCounts[q.FormatQuery]++
+		}
 		k := dpjpKey{kodeDPJP: q.KodeDPJP, smfCode: q.SMFCode}
 		agg, ok := grouped[k]
 		if !ok {
@@ -98,19 +127,15 @@ func ComputeD08(queries []D08QueryItem, slaHours int, now time.Time) D08Result {
 			sumDurasiJam += dur
 			agg.sumDurasiJam += dur
 
-			if dur <= slaThreshold {
+			if QueryWithinSLA(q.WaktuQuery, *q.WaktuJawab, slaHours) {
 				tepatWaktuCount++
 				agg.tepatWaktuCount++
 			}
 			if q.KodeBerubah != nil && *q.KodeBerubah {
 				kodeBerubahCount++
 			}
-		} else {
-			openHours := now.Sub(q.WaktuQuery).Hours()
-			if openHours > slaThreshold {
-				terbukaLewat48j++
-				agg.terbukaLewat48jCount++
-			}
+		} else if overdue {
+			agg.terbukaLewat48jCount++
 		}
 	}
 
@@ -137,7 +162,23 @@ func ComputeD08(queries []D08QueryItem, slaHours int, now time.Time) D08Result {
 		return byDPJP[i].SMFCode < byDPJP[j].SMFCode
 	})
 
+	byFormatQuery := make([]D08FormatQueryMetric, 0, len(formatCounts))
+	for fq, cnt := range formatCounts {
+		byFormatQuery = append(byFormatQuery, D08FormatQueryMetric{
+			FormatQuery: fq,
+			Count:       cnt,
+		})
+	}
+	sort.Slice(byFormatQuery, func(i, j int) bool {
+		if byFormatQuery[i].Count != byFormatQuery[j].Count {
+			return byFormatQuery[i].Count > byFormatQuery[j].Count
+		}
+		return byFormatQuery[i].FormatQuery < byFormatQuery[j].FormatQuery
+	})
+
 	return D08Result{
+		BacklogAsOf:          now,
+		OpenBacklogCount:     openBacklog,
 		SLAHours:             slaHours,
 		TotalQuery:           totalQuery,
 		TerjawabCount:        terjawabCount,
@@ -148,6 +189,7 @@ func ComputeD08(queries []D08QueryItem, slaHours int, now time.Time) D08Result {
 		KodeBerubahCount:     kodeBerubahCount,
 		RasioKodeBerubahPct:  SafeDivPct(kodeBerubahCount, terjawabCount),
 		ByDPJP:               byDPJP,
+		ByFormatQuery:        byFormatQuery,
 	}
 }
 
@@ -179,10 +221,10 @@ func GenerateDPJPQueryNarrative(d08 D08Result) Narrative {
 			*d08.RasioKodeBerubahPct, d08.KodeBerubahCount))
 	}
 
-	headline := "Kepatuhan respons query DPJP berada dalam batas SLA 48 jam."
+	headline := "Kepatuhan respons dan backlog query DPJP."
 	switch severity {
 	case SeverityCritical:
-		headline = "Perhatian: Terdapat query DPJP terbuka yang melampaui batas SLA 48 jam."
+		headline = fmt.Sprintf("Ada query DPJP terbuka yang melampaui SLA %d jam.", d08.SLAHours)
 	case SeverityWarning:
 		headline = "Perlu percepatan: Kepatuhan respons query DPJP di bawah 80%."
 	}

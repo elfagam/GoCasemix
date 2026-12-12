@@ -559,13 +559,18 @@ func (h *OperationalHandler) ListDPJPQueries(w http.ResponseWriter, r *http.Requ
 }
 
 type createDPJPQueryRequest struct {
-	NoSEP       string     `json:"no_sep"`
-	WaktuQuery  *time.Time `json:"waktu_query"`
-	SMFCode     string     `json:"smf_code"`
-	KodeDPJP    string     `json:"kode_dpjp"`
-	Isu         string     `json:"isu"`
-	WaktuJawab  *time.Time `json:"waktu_jawab"`
-	KodeBerubah *bool      `json:"kode_berubah"`
+	NoSEP                string     `json:"no_sep"`
+	WaktuQuery           *time.Time `json:"waktu_query"`
+	SMFCode              string     `json:"smf_code"`
+	KodeDPJP             string     `json:"kode_dpjp"`
+	Isu                  string     `json:"isu"`
+	FormatQuery          *string    `json:"format_query"`
+	FaktaKlinis          *string    `json:"fakta_klinis"`
+	OpsiJawaban          []string   `json:"opsi_jawaban"`
+	JawabanDPJP          *string    `json:"jawaban_dpjp"`
+	EtikaNetralConfirmed bool       `json:"etika_netral_confirmed"`
+	WaktuJawab           *time.Time `json:"waktu_jawab"`
+	KodeBerubah          *bool      `json:"kode_berubah"`
 }
 
 func (h *OperationalHandler) CreateDPJPQuery(w http.ResponseWriter, r *http.Request) {
@@ -579,6 +584,48 @@ func (h *OperationalHandler) CreateDPJPQuery(w http.ResponseWriter, r *http.Requ
 	req.Isu = strings.TrimSpace(req.Isu)
 	if req.NoSEP == "" || req.Isu == "" {
 		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "no_sep dan isu wajib diisi.", nil)
+		return
+	}
+
+	var formatQuery *string
+	if req.FormatQuery != nil && strings.TrimSpace(*req.FormatQuery) != "" {
+		fq := strings.ToUpper(strings.TrimSpace(*req.FormatQuery))
+		if !metrics.IsValidDPJPFormatQuery(fq) {
+			writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "format_query tidak valid. Gunakan FORMAT_A_TIDAK_SPESIFIK, FORMAT_B_TEMUAN_TANPA_DIAGNOSIS, atau FORMAT_C_BERTENTANGAN.", nil)
+			return
+		}
+		formatQuery = &fq
+	}
+
+	if formatQuery != nil && !req.EtikaNetralConfirmed {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Konfirmasi etika netral (etika_netral_confirmed) wajib dicentang untuk query terstruktur Format A/B/C.", nil)
+		return
+	}
+
+	var faktaKlinis *string
+	faktaStr := ""
+	if req.FaktaKlinis != nil && strings.TrimSpace(*req.FaktaKlinis) != "" {
+		s := strings.TrimSpace(*req.FaktaKlinis)
+		faktaKlinis = &s
+		faktaStr = s
+	}
+
+	var jawabanDPJP *string
+	if req.JawabanDPJP != nil && strings.TrimSpace(*req.JawabanDPJP) != "" {
+		s := strings.TrimSpace(*req.JawabanDPJP)
+		jawabanDPJP = &s
+	}
+
+	var opsiJawaban []string
+	if len(req.OpsiJawaban) > 0 {
+		opsiJawaban = metrics.EnsureNeutralOpsiJawaban(req.OpsiJawaban)
+	}
+
+	if warnings := metrics.LintQueryNeutrality(req.Isu, faktaStr, opsiJawaban); len(warnings) > 0 {
+		writeError(w, http.StatusBadRequest, "LEADING_QUERY_DETECTED",
+			"Query terdeteksi mengandung frasa tidak netral atau mengarah ke tarif/severity/klaim. Gunakan bahasa klinis yang netral dan objektif.",
+			map[string]any{"ethics_warnings": warnings},
+		)
 		return
 	}
 
@@ -612,14 +659,19 @@ func (h *OperationalHandler) CreateDPJPQuery(w http.ResponseWriter, r *http.Requ
 	}
 
 	rec := repository.DPJPQueryRecord{
-		NoSEP:       req.NoSEP,
-		WaktuQuery:  waktuQuery,
-		SMFCode:     smfCode,
-		KodeDPJP:    kodeDPJP,
-		Isu:         req.Isu,
-		WaktuJawab:  req.WaktuJawab,
-		KodeBerubah: req.KodeBerubah,
-		CreatedBy:   actorIDFromReq(r),
+		NoSEP:                req.NoSEP,
+		WaktuQuery:           waktuQuery,
+		SMFCode:              smfCode,
+		KodeDPJP:             kodeDPJP,
+		Isu:                  req.Isu,
+		FormatQuery:          formatQuery,
+		FaktaKlinis:          faktaKlinis,
+		OpsiJawaban:          opsiJawaban,
+		JawabanDPJP:          jawabanDPJP,
+		EtikaNetralConfirmed: req.EtikaNetralConfirmed,
+		WaktuJawab:           req.WaktuJawab,
+		KodeBerubah:          req.KodeBerubah,
+		CreatedBy:            actorIDFromReq(r),
 	}
 
 	created, err := h.repo.CreateDPJPQuery(ctx, rec, loadTargets(ctx, h.repo).SLADPJPQueryHours)
@@ -634,9 +686,14 @@ func (h *OperationalHandler) CreateDPJPQuery(w http.ResponseWriter, r *http.Requ
 }
 
 type patchDPJPQueryRequest struct {
-	WaktuJawab  *time.Time `json:"waktu_jawab"`
-	KodeBerubah *bool      `json:"kode_berubah"`
-	Isu         *string    `json:"isu"`
+	WaktuJawab           *time.Time `json:"waktu_jawab"`
+	KodeBerubah          *bool      `json:"kode_berubah"`
+	Isu                  *string    `json:"isu"`
+	FormatQuery          *string    `json:"format_query"`
+	FaktaKlinis          *string    `json:"fakta_klinis"`
+	OpsiJawaban          *[]string  `json:"opsi_jawaban"`
+	JawabanDPJP          *string    `json:"jawaban_dpjp"`
+	EtikaNetralConfirmed *bool      `json:"etika_netral_confirmed"`
 }
 
 func (h *OperationalHandler) PatchDPJPQuery(w http.ResponseWriter, r *http.Request) {
@@ -664,6 +721,7 @@ func (h *OperationalHandler) PatchDPJPQuery(w http.ResponseWriter, r *http.Reque
 	}
 
 	before := *existing
+	textMutated := false
 	if req.WaktuJawab != nil {
 		wj := req.WaktuJawab.UTC()
 		if wj.Before(existing.WaktuQuery) {
@@ -677,6 +735,66 @@ func (h *OperationalHandler) PatchDPJPQuery(w http.ResponseWriter, r *http.Reque
 	}
 	if req.Isu != nil && strings.TrimSpace(*req.Isu) != "" {
 		existing.Isu = strings.TrimSpace(*req.Isu)
+		textMutated = true
+	}
+	if req.FormatQuery != nil {
+		fq := strings.ToUpper(strings.TrimSpace(*req.FormatQuery))
+		if fq == "" {
+			existing.FormatQuery = nil
+		} else {
+			if !metrics.IsValidDPJPFormatQuery(fq) {
+				writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "format_query tidak valid. Gunakan FORMAT_A_TIDAK_SPESIFIK, FORMAT_B_TEMUAN_TANPA_DIAGNOSIS, atau FORMAT_C_BERTENTANGAN.", nil)
+				return
+			}
+			existing.FormatQuery = &fq
+		}
+	}
+	if req.FaktaKlinis != nil {
+		s := strings.TrimSpace(*req.FaktaKlinis)
+		if s == "" {
+			existing.FaktaKlinis = nil
+		} else {
+			existing.FaktaKlinis = &s
+		}
+		textMutated = true
+	}
+	if req.OpsiJawaban != nil {
+		if len(*req.OpsiJawaban) == 0 {
+			existing.OpsiJawaban = nil
+		} else {
+			existing.OpsiJawaban = metrics.EnsureNeutralOpsiJawaban(*req.OpsiJawaban)
+		}
+		textMutated = true
+	}
+	if req.JawabanDPJP != nil {
+		s := strings.TrimSpace(*req.JawabanDPJP)
+		if s == "" {
+			existing.JawabanDPJP = nil
+		} else {
+			existing.JawabanDPJP = &s
+		}
+	}
+	if req.EtikaNetralConfirmed != nil {
+		existing.EtikaNetralConfirmed = *req.EtikaNetralConfirmed
+	}
+
+	if existing.FormatQuery != nil && !existing.EtikaNetralConfirmed {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Konfirmasi etika netral (etika_netral_confirmed) wajib dicentang untuk query terstruktur Format A/B/C.", nil)
+		return
+	}
+
+	if textMutated {
+		faktaStr := ""
+		if existing.FaktaKlinis != nil {
+			faktaStr = *existing.FaktaKlinis
+		}
+		if warnings := metrics.LintQueryNeutrality(existing.Isu, faktaStr, existing.OpsiJawaban); len(warnings) > 0 {
+			writeError(w, http.StatusBadRequest, "LEADING_QUERY_DETECTED",
+				"Query terdeteksi mengandung frasa tidak netral atau mengarah ke tarif/severity/klaim. Gunakan bahasa klinis yang netral dan objektif.",
+				map[string]any{"ethics_warnings": warnings},
+			)
+			return
+		}
 	}
 
 	updated, err := h.repo.UpdateDPJPQuery(ctx, *existing, targets.SLADPJPQueryHours)
