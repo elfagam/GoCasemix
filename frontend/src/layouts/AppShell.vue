@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   Activity,
   Clock3,
   Cpu,
   FileText,
+  KeyRound,
   Landmark,
   Lock,
   LogOut,
@@ -14,9 +15,11 @@ import {
   RefreshCw,
   ShieldCheck,
   UserCircle2,
+  Users,
   X,
 } from 'lucide-vue-next'
 import type { Component } from 'vue'
+import ChangePasswordModal from '@/components/ChangePasswordModal.vue'
 import { formatRoleLabel, formatSmfLabel } from '@/lib/format'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -75,13 +78,29 @@ const navItems: NavItem[] = [
   },
 ]
 
+const adminNavItems: NavItem[] = [
+  {
+    name: 'users',
+    to: '/manajemen-user',
+    label: 'Manajemen User',
+    subtitle: 'Akun FRM-024 · Role & Sandi',
+    icon: Users,
+  },
+]
+
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 
+const changePasswordOpen = ref<boolean>(false)
+
 const visibleNavItems = computed<NavItem[]>(() =>
   navItems.filter((item) => authStore.canAccessRoute(item.name)),
+)
+
+const visibleAdminNavItems = computed<NavItem[]>(() =>
+  adminNavItems.filter((item) => authStore.canAccessRoute(item.name)),
 )
 
 const currentTitle = computed<string>(() => {
@@ -216,6 +235,40 @@ onMounted(() => {
             <p class="truncate text-xs text-slate-500">{{ item.subtitle }}</p>
           </div>
         </RouterLink>
+
+        <!-- Admin-Only Section -->
+        <template v-if="visibleAdminNavItems.length > 0">
+          <div class="my-3 border-t border-slate-200/80" />
+          <p class="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Administrasi Sistem
+          </p>
+          <RouterLink
+            v-for="item in visibleAdminNavItems"
+            :key="item.name"
+            :to="item.to"
+            class="group flex items-start gap-3 rounded-lg px-3 py-2.5 transition-colors"
+            :class="
+              route.name === item.name
+                ? 'bg-clinical-50 text-clinical-800 ring-1 ring-inset ring-clinical-200'
+                : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
+            "
+            @click="appStore.closeSidebar()"
+          >
+            <component
+              :is="item.icon"
+              class="mt-0.5 h-4 w-4 shrink-0"
+              :class="
+                route.name === item.name
+                  ? 'text-clinical-600'
+                  : 'text-slate-400 group-hover:text-slate-600'
+              "
+            />
+            <div class="min-w-0">
+              <p class="truncate text-sm font-semibold leading-5">{{ item.label }}</p>
+              <p class="truncate text-xs text-slate-500">{{ item.subtitle }}</p>
+            </div>
+          </RouterLink>
+        </template>
       </nav>
 
       <!-- Authenticated User Profile & Logout -->
@@ -247,14 +300,24 @@ onMounted(() => {
           </div>
         </div>
 
-        <button
-          type="button"
-          class="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
-          @click="handleLogout()"
-        >
-          <LogOut class="h-3.5 w-3.5" />
-          <span>Keluar</span>
-        </button>
+        <div class="mt-3 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            class="flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-clinical-200 hover:bg-clinical-50 hover:text-clinical-700"
+            @click="changePasswordOpen = true"
+          >
+            <KeyRound class="h-3.5 w-3.5" />
+            <span>Ganti Sandi</span>
+          </button>
+          <button
+            type="button"
+            class="flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+            @click="handleLogout()"
+          >
+            <LogOut class="h-3.5 w-3.5" />
+            <span>Keluar</span>
+          </button>
+        </div>
       </div>
 
       <!-- Sidebar Footer: Zero PII & Release Info -->
@@ -373,5 +436,11 @@ onMounted(() => {
         </div>
       </main>
     </div>
+
+    <!-- Self-Service Change Password Modal (All Authenticated Users) -->
+    <ChangePasswordModal
+      :open="changePasswordOpen"
+      @close="changePasswordOpen = false"
+    />
   </div>
 </template>

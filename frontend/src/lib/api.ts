@@ -20,6 +20,7 @@ import type {
   BackendPendingAgingPayload,
   BackendReconciliationDashboardPayload,
   BackendSummaryPayload,
+  ChangePasswordPayload,
   ClaimDispute,
   ClaimPending,
   CoderWorkload,
@@ -36,6 +37,7 @@ import type {
   CreatePendingPayload,
   CreateRIChecklistPayload,
   CreateSelfAuditPayload,
+  CreateUserPayload,
   D01SummaryData,
   D02MonthlyPoint,
   D04BPJSFilter,
@@ -58,7 +60,9 @@ import type {
   ReconciliationDashboardBundle,
   ReconciliationRecord,
   ReopenReconciliationPayload,
+  ResetPasswordPayload,
   RIChecklistItemValue,
+  RIChecklistClaimOption,
   RIChecklistMissingItemMetric,
   RIChecklistSpecialCategory,
   RIChecklistStatus,
@@ -78,7 +82,12 @@ import type {
   UpdatePendingPayload,
   UpdateRIChecklistPayload,
   UpdateSelfAuditPayload,
+  UpdateUserPayload,
   UpsertReconciliationPayload,
+  UserItem,
+  UserListFilter,
+  UserListResponse,
+  UserListSummary,
   UserProfile,
   WatchlistData,
   XlsxImportResult,
@@ -1796,11 +1805,12 @@ const RI_CHECKLIST_ITEM_LABELS: Readonly<
   b3_catatan_alih_rawat: { label: 'Catatan alih rawat / konsultasi multi-SMF & LOS panjang', section: 'B3' },
 }
 
-function normalizeRIChecklistItemValue(raw: unknown): RIChecklistItemValue {
-  const val = String(raw ?? 'ADA').trim().toUpperCase()
+function normalizeRIChecklistItemValue(raw: unknown): RIChecklistItemValue | undefined {
+  const val = String(raw ?? '').trim().toUpperCase()
+  if (val === 'ADA') return 'ADA'
   if (val === 'KURANG' || val === 'TIDAK' || val === 'MISSING') return 'KURANG'
   if (val === 'NA' || val === 'N/A' || val === 'TIDAK_RELEVAN') return 'NA'
-  return 'ADA'
+  return undefined
 }
 
 function normalizeRIChecklistSpecialCategory(raw: unknown): RIChecklistSpecialCategory | null {
@@ -1822,7 +1832,8 @@ function normalizeChecklistItemMap(raw: unknown): Record<string, RIChecklistItem
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
   const result: Record<string, RIChecklistItemValue> = {}
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    result[k] = normalizeRIChecklistItemValue(v)
+    const normalized = normalizeRIChecklistItemValue(v)
+    if (normalized) result[k] = normalized
   }
   return result
 }
@@ -1855,7 +1866,7 @@ function normalizeRIChecklistRecord(raw: RIDocumentChecklist): RIDocumentCheckli
   const jumlahKurang = typeof obj.jumlah_kurang === 'number' ? obj.jumlah_kurang : countedKurang
   const rawStatus = String(obj.status_berkas ?? '').trim().toUpperCase()
   const statusBerkas: RIChecklistStatus =
-    rawStatus === 'KURANG' || (rawStatus !== 'LENGKAP' && jumlahKurang > 0) ? 'KURANG' : 'LENGKAP'
+    rawStatus === 'KURANG' || rawStatus === 'LENGKAP' ? rawStatus : 'BELUM_DIPERIKSA'
 
   const tglDikembalikan =
     typeof obj.tgl_dikembalikan === 'string' && obj.tgl_dikembalikan.trim()
@@ -1879,6 +1890,7 @@ function normalizeRIChecklistRecord(raw: RIDocumentChecklist): RIDocumentCheckli
     smf_code: String(obj.smf_code ?? ''),
     ruangan_jenis_kasus:
       typeof obj.ruangan_jenis_kasus === 'string' ? obj.ruangan_jenis_kasus : null,
+    kelompok_kasus: typeof obj.kelompok_kasus === 'string' ? obj.kelompok_kasus : null,
     tgl_pulang:
       typeof obj.tgl_pulang === 'string' && obj.tgl_pulang.trim()
         ? obj.tgl_pulang.slice(0, 10)
@@ -1908,7 +1920,6 @@ function normalizeRIChecklistRecord(raw: RIDocumentChecklist): RIDocumentCheckli
 }
 
 function computeRIChecklistSummaryFromItems(items: RIDocumentChecklist[]): RIChecklistSummary {
-  const totalChecked = items.length
   let lengkapCount = 0
   let kurangCount = 0
   let totalReturnDays = 0
@@ -1919,7 +1930,7 @@ function computeRIChecklistSummaryFromItems(items: RIDocumentChecklist[]): RIChe
   for (const item of items) {
     if (item.status_berkas === 'LENGKAP') {
       lengkapCount += 1
-    } else {
+    } else if (item.status_berkas === 'KURANG') {
       kurangCount += 1
     }
     if (typeof item.lama_kembali_hari === 'number' && item.lama_kembali_hari >= 0) {
@@ -1953,10 +1964,12 @@ function computeRIChecklistSummaryFromItems(items: RIDocumentChecklist[]): RIChe
     })
     .sort((a, b) => b.kurang_count - a.kurang_count || (b.kurang_pct ?? 0) - (a.kurang_pct ?? 0))
 
+  const totalChecked = lengkapCount + kurangCount
   return {
     total_checked: totalChecked,
     lengkap_count: lengkapCount,
     kurang_count: kurangCount,
+    belum_diperiksa_count: items.length - totalChecked,
     kelengkapan_pct:
       totalChecked > 0 ? Number(((lengkapCount * 100) / totalChecked).toFixed(2)) : null,
     avg_lama_kembali_hari:
@@ -1968,9 +1981,9 @@ function computeRIChecklistSummaryFromItems(items: RIDocumentChecklist[]): RIChe
 }
 
 function normalizeRIChecklistSummary(raw: Record<string, unknown>): RIChecklistSummary {
-  const totalChecked = Number(raw.total_checked ?? raw.total_berkas ?? 0)
   const lengkapCount = Number(raw.lengkap_count ?? 0)
   const kurangCount = Number(raw.kurang_count ?? 0)
+  const totalChecked = lengkapCount + kurangCount
   const rawMissing = Array.isArray(raw.by_missing_item)
     ? raw.by_missing_item
     : Array.isArray(raw.top_missing_items)
@@ -2006,6 +2019,7 @@ function normalizeRIChecklistSummary(raw: Record<string, unknown>): RIChecklistS
     total_checked: totalChecked,
     lengkap_count: lengkapCount,
     kurang_count: kurangCount,
+    belum_diperiksa_count: Number(raw.belum_diperiksa_count ?? 0),
     kelengkapan_pct:
       typeof raw.kelengkapan_pct === 'number'
         ? raw.kelengkapan_pct
@@ -2023,6 +2037,24 @@ export async function listRIChecklists(
 ): Promise<RIDocumentChecklist[]> {
   const res = await apiGet<unknown>('/ri-checklists', query)
   return unwrapList<RIDocumentChecklist>(res).map(normalizeRIChecklistRecord)
+}
+
+export async function searchRIChecklistClaims(
+  filters: DashboardFilter,
+  noSep: string,
+  signal: AbortSignal,
+): Promise<RIChecklistClaimOption[]> {
+  const res = await apiGet<unknown>(
+    '/ri-checklists/claim-options',
+    noSep ? undefined : buildFilterQuery(filters),
+    { signal, headers: noSep ? { 'X-Claim-SEP': noSep } : undefined },
+  )
+  return unwrapList<RIChecklistClaimOption>(res)
+}
+
+export async function getRIChecklist(id: number, signal: AbortSignal): Promise<RIDocumentChecklist> {
+  const res = await apiGet<ApiSuccessEnvelope<RIDocumentChecklist>>(`/ri-checklists/${id}`, undefined, { signal })
+  return normalizeRIChecklistRecord(res.data)
 }
 
 export async function fetchRIChecklistSummary(
@@ -2075,4 +2107,97 @@ export async function updateRIChecklist(
     payload,
   )
   return normalizeRIChecklistRecord(unwrapEnvelope(res).data)
+}
+
+// ---------------------------------------------------------------------------
+// User Management (ADMIN_IT) & Self-Service Password Change APIs
+// ---------------------------------------------------------------------------
+
+function buildFallbackUserSummary(users: UserItem[]): UserListSummary {
+  const roleCounts: Record<string, number> = {}
+  let active = 0
+  let inactive = 0
+  for (const u of users) {
+    if (u.is_active) active += 1
+    else inactive += 1
+    if (u.role_code) {
+      roleCounts[u.role_code] = (roleCounts[u.role_code] ?? 0) + 1
+    }
+  }
+  return {
+    total: users.length,
+    active,
+    inactive,
+    role_counts: roleCounts,
+  }
+}
+
+export async function listUsers(filter?: UserListFilter): Promise<UserListResponse> {
+  const query: Record<string, string | boolean | undefined> = {}
+  if (filter?.search && filter.search.trim() !== '') {
+    query.search = filter.search.trim()
+  }
+  if (filter?.role_code) {
+    query.role_code = filter.role_code
+  }
+  if (typeof filter?.is_active === 'boolean') {
+    query.is_active = filter.is_active
+  }
+
+  const res = await apiGet<UserListResponse | UserItem[] | ApiSuccessEnvelope<UserListResponse | UserItem[]>>(
+    '/users',
+    query,
+  )
+  const { data } = unwrapEnvelope(res)
+
+  if (Array.isArray(data)) {
+    return {
+      users: data,
+      summary: buildFallbackUserSummary(data),
+    }
+  }
+
+  const users = Array.isArray(data?.users) ? data.users : []
+  const summary: UserListSummary = data?.summary
+    ? {
+        total: data.summary.total ?? users.length,
+        active: data.summary.active ?? users.filter((u) => u.is_active).length,
+        inactive: data.summary.inactive ?? users.filter((u) => !u.is_active).length,
+        role_counts: data.summary.role_counts ?? buildFallbackUserSummary(users).role_counts,
+      }
+    : buildFallbackUserSummary(users)
+
+  return { users, summary }
+}
+
+export async function createUser(payload: CreateUserPayload): Promise<UserItem> {
+  const res = await apiPost<UserItem | { user: UserItem } | ApiSuccessEnvelope<UserItem | { user: UserItem }>>(
+    '/users',
+    payload,
+  )
+  const { data } = unwrapEnvelope(res)
+  if (data && typeof data === 'object' && 'user' in data && data.user) {
+    return data.user
+  }
+  return data as UserItem
+}
+
+export async function updateUser(id: number, payload: UpdateUserPayload): Promise<UserItem> {
+  const res = await apiPatch<UserItem | { user: UserItem } | ApiSuccessEnvelope<UserItem | { user: UserItem }>>(
+    `/users/${id}`,
+    payload,
+  )
+  const { data } = unwrapEnvelope(res)
+  if (data && typeof data === 'object' && 'user' in data && data.user) {
+    return data.user
+  }
+  return data as UserItem
+}
+
+export async function resetUserPassword(id: number, payload: ResetPasswordPayload): Promise<void> {
+  await apiPost<unknown>(`/users/${id}/reset-password`, payload)
+}
+
+export async function changeOwnPassword(payload: ChangePasswordPayload): Promise<void> {
+  await apiPost<unknown>('/auth/change-password', payload)
 }

@@ -77,6 +77,16 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/manajemen-user',
+    name: 'users',
+    component: () => import('@/views/ManajemenUserView.vue'),
+    meta: {
+      title: 'Manajemen User',
+      subtitle: 'Pengelolaan Akun Sistem FRM-024, Role RBAC & Reset Sandi Pengguna',
+      requiresAuth: true,
+    },
+  },
+  {
     path: '/:pathMatch(.*)*',
     redirect: '/ringkasan',
   },

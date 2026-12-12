@@ -1,5 +1,25 @@
 import type { RoleCode } from '@/types/casemix'
 
+export const RSAS_TIME_ZONE = 'Asia/Makassar'
+
+const witaInputFormatter = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: RSAS_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
+
+export function witaInputDateTime(date = new Date()): string {
+  return witaInputFormatter.format(date).replace(' ', 'T')
+}
+
+export function formatWitaDateTime(iso?: string | null): string {
+  if (!iso) return '—'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return '—'
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: RSAS_TIME_ZONE, dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23',
+  }).format(date)
+}
+
 const idrFormatter = new Intl.NumberFormat('id-ID', {
   style: 'currency',
   currency: 'IDR',
@@ -65,6 +85,7 @@ export const ROLE_LABELS: Record<RoleCode, string> = {
   KODER: 'Koder Klinis',
   VERIFIKATOR: 'Verifikator Internal',
   KEUANGAN: 'Bagian Keuangan',
+  SPI: 'Satuan Pengawas Internal (SPI)',
 }
 
 export function formatRoleLabel(role: RoleCode | null | undefined): string {

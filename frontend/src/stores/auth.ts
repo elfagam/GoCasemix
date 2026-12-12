@@ -12,15 +12,16 @@ import { useAppStore } from '@/stores/app'
 import type { RoleCode, TabRouteName, UserProfile } from '@/types/casemix'
 
 /**
- * RBAC Route Matrix — selaras dengan Master PRD Blueprint §4.3.
- * - ringkasan (D01-D02): seluruh 7 peran
- * - pending-umur (D03-D04): seluruh 7 peran
+ * RBAC Route Matrix — selaras dengan Master PRD Blueprint §4.3 & backend/internal/auth/rbac.go.
+ * - ringkasan (D01-D02): seluruh 8 peran
+ * - pending-umur (D03-D04): seluruh 8 peran
  * - koding-idrg (D05-D07): semua kecuali KEUANGAN
  * - query-dpjp (D08, D12): semua kecuali KEUANGAN
- * - biaya-rekonsiliasi (D09-D11): seluruh 7 peran (panel D10 dibatasi peran tertentu)
- * - audit-sdm (D13-D14): ADMIN_IT, DIREKSI, KEPALA_PENJAMINAN, KODER, VERIFIKATOR
+ * - biaya-rekonsiliasi (D09-D11): seluruh 8 peran (panel D10 dibatasi peran tertentu)
+ * - audit-sdm (D13-D14): ADMIN_IT, DIREKSI, KEPALA_PENJAMINAN, KODER, VERIFIKATOR, SPI
+ * - users (Manajemen User): eksklusif ADMIN_IT
  */
-const ALL_ROLES: RoleCode[] = [
+export const ALL_ROLES: RoleCode[] = [
   'ADMIN_IT',
   'DIREKSI',
   'KEPALA_PENJAMINAN',
@@ -28,15 +29,17 @@ const ALL_ROLES: RoleCode[] = [
   'KODER',
   'VERIFIKATOR',
   'KEUANGAN',
+  'SPI',
 ]
 
 export const ROUTE_ROLE_MATRIX: Record<TabRouteName, RoleCode[]> = {
   ringkasan: ALL_ROLES,
   'pending-umur': ALL_ROLES,
-  'koding-idrg': ['ADMIN_IT', 'DIREKSI', 'KEPALA_PENJAMINAN', 'KETUA_SMF', 'KODER', 'VERIFIKATOR'],
-  'query-dpjp': ['ADMIN_IT', 'DIREKSI', 'KEPALA_PENJAMINAN', 'KETUA_SMF', 'KODER', 'VERIFIKATOR'],
+  'koding-idrg': ['ADMIN_IT', 'DIREKSI', 'KEPALA_PENJAMINAN', 'KETUA_SMF', 'KODER', 'VERIFIKATOR', 'SPI'],
+  'query-dpjp': ['ADMIN_IT', 'DIREKSI', 'KEPALA_PENJAMINAN', 'KETUA_SMF', 'KODER', 'VERIFIKATOR', 'SPI'],
   'biaya-rekonsiliasi': ALL_ROLES,
-  'audit-sdm': ['ADMIN_IT', 'DIREKSI', 'KEPALA_PENJAMINAN', 'KODER', 'VERIFIKATOR'],
+  'audit-sdm': ['ADMIN_IT', 'DIREKSI', 'KEPALA_PENJAMINAN', 'KODER', 'VERIFIKATOR', 'SPI'],
+  users: ['ADMIN_IT'],
 }
 
 export const D10_RECONCILIATION_ROLES: RoleCode[] = [
@@ -45,6 +48,7 @@ export const D10_RECONCILIATION_ROLES: RoleCode[] = [
   'KEPALA_PENJAMINAN',
   'VERIFIKATOR',
   'KEUANGAN',
+  'SPI',
 ]
 
 export const FINANCIAL_CSV_EXPORT_ROLES: RoleCode[] = [

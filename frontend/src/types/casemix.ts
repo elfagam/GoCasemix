@@ -15,6 +15,7 @@ export type RoleCode =
   | 'KODER'
   | 'VERIFIKATOR'
   | 'KEUANGAN'
+  | 'SPI'
 
 export type ClaimStatus =
   | 'BELUM_KIRIM'
@@ -54,6 +55,7 @@ export type TabRouteName =
   | 'query-dpjp'
   | 'biaya-rekonsiliasi'
   | 'audit-sdm'
+  | 'users'
 
 export interface ApiMeta {
   generated_at: string
@@ -1101,13 +1103,25 @@ export type RIChecklistSpecialCategory =
   | 'B2_PERSALINAN'
   | 'B3_INTENSIF_LOS_PANJANG'
 
-export type RIChecklistStatus = 'LENGKAP' | 'KURANG'
+export type RIChecklistStatus = 'LENGKAP' | 'KURANG' | 'BELUM_DIPERIKSA'
+
+export interface RIChecklistClaimOption {
+  no_sep: string
+  smf_code: string
+  tgl_pulang: string
+  los_hari: number
+  kelompok_kasus?: string
+  is_resume_24_jam: boolean | null
+  resume_signed_at: string | null
+  checklist_id?: number
+}
 
 export interface RIDocumentChecklist {
   id: number
   no_sep: string
   smf_code: string
   ruangan_jenis_kasus?: string | null
+  kelompok_kasus?: string | null
   tgl_pulang?: string | null
   tgl_periksa: string
   tahun?: number
@@ -1175,6 +1189,7 @@ export interface RIChecklistSummary {
   total_checked: number
   lengkap_count: number
   kurang_count: number
+  belum_diperiksa_count: number
   kelengkapan_pct: number | null
   avg_lama_kembali_hari: number | null
   by_missing_item: RIChecklistMissingItemMetric[]
@@ -1446,4 +1461,76 @@ export interface AuditHrBundle {
   d14: D14Result
   narrative: NarrativePayload | null
   meta?: ApiMeta
+}
+
+// ---------------------------------------------------------------------------
+// User Management & Self-Service Password DTOs (Zero PII, Zero password_hash)
+// ---------------------------------------------------------------------------
+
+export interface UserItem {
+  id: number
+  username: string
+  full_name: string
+  employee_code: string | null
+  role_code: RoleCode
+  smf_code: string | null
+  kode_koder: string | null
+  is_active: boolean
+  frm024_ref: string | null
+  last_login_at: string | null
+  last_access_review_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type ManagedUser = UserItem
+
+export interface UserListSummary {
+  total: number
+  active: number
+  inactive: number
+  role_counts: Record<string, number>
+}
+
+export interface UserListResponse {
+  users: UserItem[]
+  summary: UserListSummary
+}
+
+export interface UserListFilter {
+  search?: string
+  role_code?: RoleCode | ''
+  is_active?: boolean | ''
+}
+
+export interface CreateUserPayload {
+  username: string
+  full_name: string
+  password: string
+  role_code: RoleCode
+  employee_code?: string | null
+  smf_code?: string | null
+  kode_koder?: string | null
+  frm024_ref?: string | null
+  is_active?: boolean
+}
+
+export interface UpdateUserPayload {
+  full_name?: string
+  employee_code?: string | null
+  role_code?: RoleCode
+  smf_code?: string | null
+  kode_koder?: string | null
+  is_active?: boolean
+  frm024_ref?: string | null
+  last_access_review_at?: string | null
+}
+
+export interface ResetPasswordPayload {
+  new_password: string
+}
+
+export interface ChangePasswordPayload {
+  current_password: string
+  new_password: string
 }
