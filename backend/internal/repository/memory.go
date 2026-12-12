@@ -64,6 +64,7 @@ type MemoryRepository struct {
 	dpjpQueries     []DPJPQueryRecord
 	codingAudits     []CodingAuditRecord
 	codingSelfAudits []CodingSelfAuditRecord
+	riDocChecklists  []RIDocumentChecklistRecord
 	idrgParallels    []IDRGParallelRecord
 	reconciliations []ReconciliationRecord
 	auditFindings   []AuditFindingRecord

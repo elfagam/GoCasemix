@@ -19,6 +19,7 @@ import DpjpQueryPrintModal from '@/components/DpjpQueryPrintModal.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import KpiCard from '@/components/KpiCard.vue'
 import NarrativeCard from '@/components/NarrativeCard.vue'
+import RiDocumentChecklistPanel from '@/components/RiDocumentChecklistPanel.vue'
 import {
   ApiError,
   createDpjpQuery,
@@ -1050,6 +1051,11 @@ async function submitAnswerQuery(): Promise<void> {
         </table>
       </div>
     </section>
+
+    <!-- =================================================================== -->
+    <!-- BAGIAN 3: MODUL D — DAFTAR PERIKSA KELENGKAPAN BERKAS RI (BONUS 4)  -->
+    <!-- =================================================================== -->
+    <RiDocumentChecklistPanel />
 
     <!-- Modal: Create DPJP Query (Bonus 1 Format A/B/C + Guardrail Etika Netral) -->
     <div

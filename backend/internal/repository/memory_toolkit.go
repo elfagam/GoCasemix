@@ -197,3 +197,228 @@ func (r *MemoryRepository) QueryCodingSelfAuditSummary(ctx context.Context, filt
 	}
 	return metrics.ComputeSelfAuditSummary(selfAuditRecordsToMetricInputs(items)), nil
 }
+
+// -----------------------------------------------------------------------------
+// Modul D: RI Pre-Coding Document Checklists (Zero-PII)
+// -----------------------------------------------------------------------------
+
+func normalizeRIChecklistItemVal(v string) string {
+	switch strings.ToUpper(strings.TrimSpace(v)) {
+	case "KURANG":
+		return "KURANG"
+	case "NA", "N/A":
+		return "NA"
+	default:
+		return "ADA"
+	}
+}
+
+func cloneStringMapNormalized(src map[string]string) map[string]string {
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		trimmedKey := strings.TrimSpace(k)
+		if trimmedKey == "" {
+			continue
+		}
+		out[trimmedKey] = normalizeRIChecklistItemVal(v)
+	}
+	return out
+}
+
+func cloneNonNilStringSlice(src []string) []string {
+	if len(src) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(src))
+	copy(out, src)
+	return out
+}
+
+func cloneStringPtr(src *string) *string {
+	if src == nil {
+		return nil
+	}
+	v := strings.TrimSpace(*src)
+	if v == "" {
+		return nil
+	}
+	return &v
+}
+
+func cloneIntPtr(src *int) *int {
+	if src == nil {
+		return nil
+	}
+	v := *src
+	return &v
+}
+
+func enrichRIChecklistRecord(rec RIDocumentChecklistRecord) RIDocumentChecklistRecord {
+	rec.BagianAItems = cloneStringMapNormalized(rec.BagianAItems)
+	rec.BagianBItems = cloneStringMapNormalized(rec.BagianBItems)
+	rec.KategoriKhusus = cloneNonNilStringSlice(rec.KategoriKhusus)
+	rec.UnitTujuanKembali = cloneStringPtr(rec.UnitTujuanKembali)
+	rec.TglDikembalikan = cloneStringPtr(rec.TglDikembalikan)
+	rec.TglKembaliLengkap = cloneStringPtr(rec.TglKembaliLengkap)
+
+	rec.JumlahKurang = metrics.CountRIChecklistMissing(rec.BagianAItems, rec.BagianBItems)
+	if rec.JumlahKurang > 0 {
+		rec.StatusBerkas = "KURANG"
+	} else {
+		rec.StatusBerkas = "LENGKAP"
+	}
+
+	if t, ok := parseDateStr(rec.TglPeriksa); ok {
+		rec.TglPeriksa = t.Format("2006-01-02")
+		rec.Tahun = t.Year()
+		rec.Bulan = int(t.Month())
+	}
+
+	rec.LamaKembaliHari = nil
+	if rec.TglDikembalikan != nil {
+		if tSend, ok := parseDateStr(*rec.TglDikembalikan); ok {
+			formatted := tSend.Format("2006-01-02")
+			rec.TglDikembalikan = &formatted
+			if rec.TglKembaliLengkap != nil {
+				if tRet, okRet := parseDateStr(*rec.TglKembaliLengkap); okRet {
+					formattedRet := tRet.Format("2006-01-02")
+					rec.TglKembaliLengkap = &formattedRet
+					days := int(tRet.Sub(tSend).Hours() / 24)
+					if days >= 0 {
+						rec.LamaKembaliHari = &days
+					}
+				}
+			}
+		}
+	} else if rec.TglKembaliLengkap != nil {
+		if tRet, okRet := parseDateStr(*rec.TglKembaliLengkap); okRet {
+			formattedRet := tRet.Format("2006-01-02")
+			rec.TglKembaliLengkap = &formattedRet
+		}
+	}
+
+	return rec
+}
+
+func riChecklistRecordsToMetricInputs(records []RIDocumentChecklistRecord) []metrics.RIChecklistItemInput {
+	inputs := make([]metrics.RIChecklistItemInput, 0, len(records))
+	for _, rec := range records {
+		inputs = append(inputs, metrics.RIChecklistItemInput{
+			SMFCode:           rec.SMFCode,
+			BagianAItems:      rec.BagianAItems,
+			KategoriKhusus:    rec.KategoriKhusus,
+			BagianBItems:      rec.BagianBItems,
+			JumlahKurang:      rec.JumlahKurang,
+			StatusBerkas:      rec.StatusBerkas,
+			TglDikembalikan:   cloneStringPtr(rec.TglDikembalikan),
+			TglKembaliLengkap: cloneStringPtr(rec.TglKembaliLengkap),
+			LamaKembaliHari:   cloneIntPtr(rec.LamaKembaliHari),
+		})
+	}
+	return inputs
+}
+
+func (r *MemoryRepository) ListRIDocumentChecklists(_ context.Context, filter RIChecklistFilter) ([]RIDocumentChecklistRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	out := make([]RIDocumentChecklistRecord, 0, len(r.riDocChecklists))
+	for _, rec := range r.riDocChecklists {
+		enriched := enrichRIChecklistRecord(rec)
+		if filter.SMFCode != "" && enriched.SMFCode != filter.SMFCode {
+			continue
+		}
+		if filter.Tahun > 0 && enriched.Tahun != filter.Tahun {
+			continue
+		}
+		if filter.Bulan != nil && enriched.Bulan != *filter.Bulan {
+			continue
+		}
+		if filter.StatusBerkas != "" && !strings.EqualFold(enriched.StatusBerkas, filter.StatusBerkas) {
+			continue
+		}
+		if filter.NoSEP != "" && enriched.NoSEP != filter.NoSEP {
+			continue
+		}
+		out = append(out, enriched)
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TglPeriksa != out[j].TglPeriksa {
+			return out[i].TglPeriksa > out[j].TglPeriksa
+		}
+		return out[i].ID > out[j].ID
+	})
+	return out, nil
+}
+
+func (r *MemoryRepository) GetRIDocumentChecklistByID(_ context.Context, id int64) (*RIDocumentChecklistRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	for _, rec := range r.riDocChecklists {
+		if rec.ID == id {
+			cp := enrichRIChecklistRecord(rec)
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (r *MemoryRepository) UpsertRIDocumentChecklist(_ context.Context, rec RIDocumentChecklistRecord) (RIDocumentChecklistRecord, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	now := time.Now().UTC()
+	if rec.SMFCode == "" {
+		if c, ok := r.claims[rec.NoSEP]; ok {
+			rec.SMFCode = c.SMFCode
+		}
+	}
+	rec = enrichRIChecklistRecord(rec)
+
+	for i := range r.riDocChecklists {
+		if r.riDocChecklists[i].NoSEP == rec.NoSEP {
+			rec.ID = r.riDocChecklists[i].ID
+			rec.CreatedAt = r.riDocChecklists[i].CreatedAt
+			rec.UpdatedAt = now
+			r.riDocChecklists[i] = rec
+			return enrichRIChecklistRecord(rec), nil
+		}
+	}
+
+	rec.ID = r.nextID()
+	rec.CreatedAt = now
+	rec.UpdatedAt = now
+	r.riDocChecklists = append(r.riDocChecklists, rec)
+	return enrichRIChecklistRecord(rec), nil
+}
+
+func (r *MemoryRepository) UpdateRIDocumentChecklist(_ context.Context, rec RIDocumentChecklistRecord) (RIDocumentChecklistRecord, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	now := time.Now().UTC()
+	for i := range r.riDocChecklists {
+		if r.riDocChecklists[i].ID == rec.ID {
+			rec.NoSEP = r.riDocChecklists[i].NoSEP
+			if rec.SMFCode == "" {
+				rec.SMFCode = r.riDocChecklists[i].SMFCode
+			}
+			rec = enrichRIChecklistRecord(rec)
+			rec.CreatedAt = r.riDocChecklists[i].CreatedAt
+			rec.UpdatedAt = now
+			r.riDocChecklists[i] = rec
+			return enrichRIChecklistRecord(rec), nil
+		}
+	}
+	return RIDocumentChecklistRecord{}, ErrNotFound
+}
+
+func (r *MemoryRepository) QueryRIDocumentChecklistSummary(ctx context.Context, filter RIChecklistFilter) (metrics.RIChecklistSummary, error) {
+	items, err := r.ListRIDocumentChecklists(ctx, filter)
+	if err != nil {
+		return metrics.RIChecklistSummary{}, err
+	}
+	return metrics.ComputeRIChecklistSummary(riChecklistRecordsToMetricInputs(items)), nil
+}

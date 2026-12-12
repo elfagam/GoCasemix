@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -209,4 +210,252 @@ func (r *PostgresRepository) QueryCodingSelfAuditSummary(ctx context.Context, fi
 		return metrics.SelfAuditSummary{}, err
 	}
 	return metrics.ComputeSelfAuditSummary(selfAuditRecordsToMetricInputs(items)), nil
+}
+
+// -----------------------------------------------------------------------------
+// Modul D: RI Pre-Coding Document Checklists (Zero-PII)
+// -----------------------------------------------------------------------------
+
+func unmarshalChecklistMap(raw []byte) map[string]string {
+	out := make(map[string]string)
+	if len(raw) == 0 {
+		return out
+	}
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+func (r *PostgresRepository) ListRIDocumentChecklists(ctx context.Context, filter RIChecklistFilter) ([]RIDocumentChecklistRecord, error) {
+	var conds []string
+	var args []any
+	idx := 1
+
+	if filter.SMFCode != "" {
+		conds = append(conds, fmt.Sprintf("smf_code = $%d", idx))
+		args = append(args, filter.SMFCode)
+		idx++
+	}
+	if filter.Tahun > 0 {
+		conds = append(conds, fmt.Sprintf("tahun = $%d", idx))
+		args = append(args, filter.Tahun)
+		idx++
+	}
+	if filter.Bulan != nil {
+		conds = append(conds, fmt.Sprintf("bulan = $%d", idx))
+		args = append(args, *filter.Bulan)
+		idx++
+	}
+	if filter.StatusBerkas != "" {
+		conds = append(conds, fmt.Sprintf("status_berkas = $%d", idx))
+		args = append(args, strings.ToUpper(filter.StatusBerkas))
+		idx++
+	}
+	if filter.NoSEP != "" {
+		conds = append(conds, fmt.Sprintf("no_sep = $%d", idx))
+		args = append(args, filter.NoSEP)
+		idx++
+	}
+
+	where := ""
+	if len(conds) > 0 {
+		where = " WHERE " + strings.Join(conds, " AND ")
+	}
+
+	q := `
+		SELECT id, no_sep, smf_code, TO_CHAR(tgl_periksa, 'YYYY-MM-DD'), tahun::int, bulan::int,
+		       bagian_a_items, kategori_khusus, bagian_b_items,
+		       jumlah_kurang::int, status_berkas,
+		       unit_tujuan_kembali,
+		       TO_CHAR(tgl_dikembalikan, 'YYYY-MM-DD'),
+		       TO_CHAR(tgl_kembali_lengkap, 'YYYY-MM-DD'),
+		       lama_kembali_hari::int,
+		       COALESCE(catatan, ''), checked_by, created_at, updated_at
+		FROM ri_document_checklists
+	` + where + ` ORDER BY tgl_periksa DESC, id DESC`
+
+	rows, err := r.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]RIDocumentChecklistRecord, 0)
+	for rows.Next() {
+		var rec RIDocumentChecklistRecord
+		var rawA, rawB []byte
+		if err := rows.Scan(
+			&rec.ID, &rec.NoSEP, &rec.SMFCode, &rec.TglPeriksa, &rec.Tahun, &rec.Bulan,
+			&rawA, &rec.KategoriKhusus, &rawB,
+			&rec.JumlahKurang, &rec.StatusBerkas,
+			&rec.UnitTujuanKembali, &rec.TglDikembalikan, &rec.TglKembaliLengkap, &rec.LamaKembaliHari,
+			&rec.Catatan, &rec.CheckedBy, &rec.CreatedAt, &rec.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		rec.BagianAItems = unmarshalChecklistMap(rawA)
+		rec.BagianBItems = unmarshalChecklistMap(rawB)
+		if rec.KategoriKhusus == nil {
+			rec.KategoriKhusus = []string{}
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (r *PostgresRepository) GetRIDocumentChecklistByID(ctx context.Context, id int64) (*RIDocumentChecklistRecord, error) {
+	const q = `
+		SELECT id, no_sep, smf_code, TO_CHAR(tgl_periksa, 'YYYY-MM-DD'), tahun::int, bulan::int,
+		       bagian_a_items, kategori_khusus, bagian_b_items,
+		       jumlah_kurang::int, status_berkas,
+		       unit_tujuan_kembali,
+		       TO_CHAR(tgl_dikembalikan, 'YYYY-MM-DD'),
+		       TO_CHAR(tgl_kembali_lengkap, 'YYYY-MM-DD'),
+		       lama_kembali_hari::int,
+		       COALESCE(catatan, ''), checked_by, created_at, updated_at
+		FROM ri_document_checklists
+		WHERE id = $1
+	`
+	var rec RIDocumentChecklistRecord
+	var rawA, rawB []byte
+	err := r.pool.QueryRow(ctx, q, id).Scan(
+		&rec.ID, &rec.NoSEP, &rec.SMFCode, &rec.TglPeriksa, &rec.Tahun, &rec.Bulan,
+		&rawA, &rec.KategoriKhusus, &rawB,
+		&rec.JumlahKurang, &rec.StatusBerkas,
+		&rec.UnitTujuanKembali, &rec.TglDikembalikan, &rec.TglKembaliLengkap, &rec.LamaKembaliHari,
+		&rec.Catatan, &rec.CheckedBy, &rec.CreatedAt, &rec.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec.BagianAItems = unmarshalChecklistMap(rawA)
+	rec.BagianBItems = unmarshalChecklistMap(rawB)
+	if rec.KategoriKhusus == nil {
+		rec.KategoriKhusus = []string{}
+	}
+	return &rec, nil
+}
+
+func (r *PostgresRepository) UpsertRIDocumentChecklist(ctx context.Context, rec RIDocumentChecklistRecord) (RIDocumentChecklistRecord, error) {
+	rec = enrichRIChecklistRecord(rec)
+	rawA, err := json.Marshal(rec.BagianAItems)
+	if err != nil {
+		return RIDocumentChecklistRecord{}, err
+	}
+	rawB, err := json.Marshal(rec.BagianBItems)
+	if err != nil {
+		return RIDocumentChecklistRecord{}, err
+	}
+
+	const q = `
+		INSERT INTO ri_document_checklists (
+			no_sep, smf_code, tgl_periksa,
+			bagian_a_items, kategori_khusus, bagian_b_items,
+			jumlah_kurang, status_berkas,
+			unit_tujuan_kembali, tgl_dikembalikan, tgl_kembali_lengkap,
+			catatan, checked_by
+		) VALUES (
+			$1, $2, $3::date,
+			$4::jsonb, $5, $6::jsonb,
+			$7, $8,
+			$9, $10::date, $11::date,
+			NULLIF($12, ''), $13
+		)
+		ON CONFLICT (no_sep) DO UPDATE SET
+			smf_code            = EXCLUDED.smf_code,
+			tgl_periksa         = EXCLUDED.tgl_periksa,
+			bagian_a_items      = EXCLUDED.bagian_a_items,
+			kategori_khusus     = EXCLUDED.kategori_khusus,
+			bagian_b_items      = EXCLUDED.bagian_b_items,
+			jumlah_kurang       = EXCLUDED.jumlah_kurang,
+			status_berkas       = EXCLUDED.status_berkas,
+			unit_tujuan_kembali = EXCLUDED.unit_tujuan_kembali,
+			tgl_dikembalikan    = EXCLUDED.tgl_dikembalikan,
+			tgl_kembali_lengkap = EXCLUDED.tgl_kembali_lengkap,
+			catatan             = EXCLUDED.catatan,
+			checked_by          = EXCLUDED.checked_by,
+			updated_at          = NOW()
+		RETURNING id, TO_CHAR(tgl_periksa, 'YYYY-MM-DD'), tahun::int, bulan::int,
+		          jumlah_kurang::int, status_berkas,
+		          unit_tujuan_kembali,
+		          TO_CHAR(tgl_dikembalikan, 'YYYY-MM-DD'),
+		          TO_CHAR(tgl_kembali_lengkap, 'YYYY-MM-DD'),
+		          lama_kembali_hari::int,
+		          COALESCE(catatan, ''), created_at, updated_at
+	`
+	err = r.pool.QueryRow(ctx, q,
+		rec.NoSEP, rec.SMFCode, rec.TglPeriksa,
+		rawA, rec.KategoriKhusus, rawB,
+		rec.JumlahKurang, rec.StatusBerkas,
+		rec.UnitTujuanKembali, rec.TglDikembalikan, rec.TglKembaliLengkap,
+		rec.Catatan, rec.CheckedBy,
+	).Scan(
+		&rec.ID, &rec.TglPeriksa, &rec.Tahun, &rec.Bulan,
+		&rec.JumlahKurang, &rec.StatusBerkas,
+		&rec.UnitTujuanKembali, &rec.TglDikembalikan, &rec.TglKembaliLengkap, &rec.LamaKembaliHari,
+		&rec.Catatan, &rec.CreatedAt, &rec.UpdatedAt,
+	)
+	return rec, err
+}
+
+func (r *PostgresRepository) UpdateRIDocumentChecklist(ctx context.Context, rec RIDocumentChecklistRecord) (RIDocumentChecklistRecord, error) {
+	rec = enrichRIChecklistRecord(rec)
+	rawA, err := json.Marshal(rec.BagianAItems)
+	if err != nil {
+		return RIDocumentChecklistRecord{}, err
+	}
+	rawB, err := json.Marshal(rec.BagianBItems)
+	if err != nil {
+		return RIDocumentChecklistRecord{}, err
+	}
+
+	const q = `
+		UPDATE ri_document_checklists SET
+			tgl_periksa         = $2::date,
+			bagian_a_items      = $3::jsonb,
+			kategori_khusus     = $4,
+			bagian_b_items      = $5::jsonb,
+			jumlah_kurang       = $6,
+			status_berkas       = $7,
+			unit_tujuan_kembali = $8,
+			tgl_dikembalikan    = $9::date,
+			tgl_kembali_lengkap = $10::date,
+			catatan             = NULLIF($11, ''),
+			checked_by          = $12,
+			updated_at          = NOW()
+		WHERE id = $1
+		RETURNING no_sep, smf_code, TO_CHAR(tgl_periksa, 'YYYY-MM-DD'), tahun::int, bulan::int,
+		          jumlah_kurang::int, status_berkas,
+		          unit_tujuan_kembali,
+		          TO_CHAR(tgl_dikembalikan, 'YYYY-MM-DD'),
+		          TO_CHAR(tgl_kembali_lengkap, 'YYYY-MM-DD'),
+		          lama_kembali_hari::int,
+		          COALESCE(catatan, ''), created_at, updated_at
+	`
+	err = r.pool.QueryRow(ctx, q,
+		rec.ID, rec.TglPeriksa,
+		rawA, rec.KategoriKhusus, rawB,
+		rec.JumlahKurang, rec.StatusBerkas,
+		rec.UnitTujuanKembali, rec.TglDikembalikan, rec.TglKembaliLengkap,
+		rec.Catatan, rec.CheckedBy,
+	).Scan(
+		&rec.NoSEP, &rec.SMFCode, &rec.TglPeriksa, &rec.Tahun, &rec.Bulan,
+		&rec.JumlahKurang, &rec.StatusBerkas,
+		&rec.UnitTujuanKembali, &rec.TglDikembalikan, &rec.TglKembaliLengkap, &rec.LamaKembaliHari,
+		&rec.Catatan, &rec.CreatedAt, &rec.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RIDocumentChecklistRecord{}, ErrNotFound
+	}
+	return rec, err
+}
+
+func (r *PostgresRepository) QueryRIDocumentChecklistSummary(ctx context.Context, filter RIChecklistFilter) (metrics.RIChecklistSummary, error) {
+	items, err := r.ListRIDocumentChecklists(ctx, filter)
+	if err != nil {
+		return metrics.RIChecklistSummary{}, err
+	}
+	return metrics.ComputeRIChecklistSummary(riChecklistRecordsToMetricInputs(items)), nil
 }

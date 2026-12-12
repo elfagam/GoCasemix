@@ -30,6 +30,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 	dashH := NewDashboardHandler(deps.Repo, deps.Config.EnableIDRG)
 	opH := NewOperationalHandler(deps.Repo, deps.Engine, deps.Config.EnableIDRG)
 	selfAuditH := NewSelfAuditHandler(deps.Repo, deps.Config.EnableIDRG)
+	riChecklistH := NewRIChecklistHandler(deps.Repo, deps.Config.EnableIDRG)
 	reconH := NewReconciliationHandler(deps.Repo, deps.Config.EnableIDRG)
 	auditHRH := NewAuditHRHandler(deps.Repo, deps.Config.EnableIDRG)
 	exportH := NewExportHandler(deps.Repo)
@@ -165,6 +166,20 @@ func NewRouter(deps RouterDeps) http.Handler {
 	)
 	mux.Handle("PATCH /api/v1/dpjp-queries/{id}",
 		authMW(opWriteMW(http.HandlerFunc(opH.PatchDPJPQuery))),
+	)
+
+	// Modul D: RI Pre-Coding Document Checklists (Bonus 4 -> D12 Companion Gate)
+	mux.Handle("GET /api/v1/ri-checklists",
+		authMW(middleware.RequirePermission(auth.PermDashboardDocumentation)(smfMW(http.HandlerFunc(riChecklistH.List)))),
+	)
+	mux.Handle("GET /api/v1/ri-checklists/summary",
+		authMW(middleware.RequirePermission(auth.PermDashboardDocumentation)(smfMW(http.HandlerFunc(riChecklistH.Summary)))),
+	)
+	mux.Handle("POST /api/v1/ri-checklists",
+		authMW(opWriteMW(smfMW(http.HandlerFunc(riChecklistH.Upsert)))),
+	)
+	mux.Handle("PATCH /api/v1/ri-checklists/{id}",
+		authMW(opWriteMW(smfMW(http.HandlerFunc(riChecklistH.Patch)))),
 	)
 
 	mux.Handle("GET /api/v1/coding-audits",

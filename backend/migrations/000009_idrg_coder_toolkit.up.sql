@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS coding_self_audits (
     cek_berkas_lengkap      VARCHAR(8) NOT NULL DEFAULT 'YA' CHECK (cek_berkas_lengkap IN ('YA', 'TIDAK', 'NA')),
     cek_grouper_wajar       VARCHAR(8) NOT NULL DEFAULT 'YA' CHECK (cek_grouper_wajar IN ('YA', 'TIDAK', 'NA')),
 
-    jumlah_temuan           SMALLINT GENERATED ALWAYS AS (
+    jumlah_temuan           SMALLINT GENERATED ALWAYS AS ((
         (CASE WHEN cek_du_konsisten      = 'TIDAK' THEN 1 ELSE 0 END) +
         (CASE WHEN cek_ds_berbukti       = 'TIDAK' THEN 1 ELSE 0 END) +
         (CASE WHEN cek_ds_tidak_terlewat = 'TIDAK' THEN 1 ELSE 0 END) +
@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS coding_self_audits (
         (CASE WHEN cek_prosedur_sesuai   = 'TIDAK' THEN 1 ELSE 0 END) +
         (CASE WHEN cek_berkas_lengkap    = 'TIDAK' THEN 1 ELSE 0 END) +
         (CASE WHEN cek_grouper_wajar     = 'TIDAK' THEN 1 ELSE 0 END)
-    )::SMALLINT STORED,
+    )::SMALLINT) STORED,
 
     catatan_pembelajaran    TEXT,
     status_pre_submit       VARCHAR(16) NOT NULL DEFAULT 'SIAP_KIRIM'

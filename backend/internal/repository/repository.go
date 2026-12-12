@@ -231,6 +231,38 @@ type CodingSelfAuditRecord struct {
 	UpdatedAt           time.Time `json:"updated_at"`
 }
 
+// RIChecklistFilter carries query filters for RI Pre-Coding Document Checklists (Modul D).
+type RIChecklistFilter struct {
+	Tahun        int
+	Bulan        *int
+	SMFCode      string
+	StatusBerkas string // LENGKAP | KURANG
+	NoSEP        string
+}
+
+// RIDocumentChecklistRecord represents a row in ri_document_checklists (Modul D — Zero-PII).
+type RIDocumentChecklistRecord struct {
+	ID                int64             `json:"id"`
+	NoSEP             string            `json:"no_sep"`
+	SMFCode           string            `json:"smf_code"`
+	TglPeriksa        string            `json:"tgl_periksa"`
+	Tahun             int               `json:"tahun"`
+	Bulan             int               `json:"bulan"`
+	BagianAItems      map[string]string `json:"bagian_a_items"`
+	KategoriKhusus    []string          `json:"kategori_khusus"`
+	BagianBItems      map[string]string `json:"bagian_b_items"`
+	JumlahKurang      int               `json:"jumlah_kurang"`
+	StatusBerkas      string            `json:"status_berkas"`
+	UnitTujuanKembali *string           `json:"unit_tujuan_kembali,omitempty"`
+	TglDikembalikan   *string           `json:"tgl_dikembalikan,omitempty"`
+	TglKembaliLengkap *string           `json:"tgl_kembali_lengkap,omitempty"`
+	LamaKembaliHari   *int              `json:"lama_kembali_hari,omitempty"`
+	Catatan           string            `json:"catatan,omitempty"`
+	CheckedBy         *int64            `json:"checked_by,omitempty"`
+	CreatedAt         time.Time         `json:"created_at"`
+	UpdatedAt         time.Time         `json:"updated_at"`
+}
+
 // IDRGParallelRecord represents a row in idrg_parallel_cases enriched with claim INA-CBG baseline.
 type IDRGParallelRecord struct {
 	ID                int64     `json:"id"`
@@ -448,4 +480,11 @@ type Repository interface {
 	UpdateCodingSelfAudit(ctx context.Context, rec CodingSelfAuditRecord) (CodingSelfAuditRecord, error)
 	DeleteCodingSelfAudit(ctx context.Context, id int64) error
 	QueryCodingSelfAuditSummary(ctx context.Context, filter SelfAuditFilter) (metrics.SelfAuditSummary, error)
+
+	// iDRG Coder Toolkit — Modul D: RI Pre-Coding Document Checklists (Zero PII)
+	ListRIDocumentChecklists(ctx context.Context, filter RIChecklistFilter) ([]RIDocumentChecklistRecord, error)
+	GetRIDocumentChecklistByID(ctx context.Context, id int64) (*RIDocumentChecklistRecord, error)
+	UpsertRIDocumentChecklist(ctx context.Context, rec RIDocumentChecklistRecord) (RIDocumentChecklistRecord, error)
+	UpdateRIDocumentChecklist(ctx context.Context, rec RIDocumentChecklistRecord) (RIDocumentChecklistRecord, error)
+	QueryRIDocumentChecklistSummary(ctx context.Context, filter RIChecklistFilter) (metrics.RIChecklistSummary, error)
 }

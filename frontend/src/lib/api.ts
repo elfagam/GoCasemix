@@ -34,6 +34,7 @@ import type {
   CreateDPJPQueryPayload,
   CreateIDRGParallelPayload,
   CreatePendingPayload,
+  CreateRIChecklistPayload,
   CreateSelfAuditPayload,
   D01SummaryData,
   D02MonthlyPoint,
@@ -57,6 +58,12 @@ import type {
   ReconciliationDashboardBundle,
   ReconciliationRecord,
   ReopenReconciliationPayload,
+  RIChecklistItemValue,
+  RIChecklistMissingItemMetric,
+  RIChecklistSpecialCategory,
+  RIChecklistStatus,
+  RIChecklistSummary,
+  RIDocumentChecklist,
   SelfAuditAnswer,
   SelfAuditCategoryMetric,
   SelfAuditCheckKey,
@@ -69,6 +76,7 @@ import type {
   UpdateDisputePayload,
   UpdateDPJPQueryPayload,
   UpdatePendingPayload,
+  UpdateRIChecklistPayload,
   UpdateSelfAuditPayload,
   UpsertReconciliationPayload,
   UserProfile,
@@ -1759,4 +1767,312 @@ export function exportSelfAuditsXlsx(filters: DashboardFilter): Promise<void> {
 
 export function importSelfAuditsXlsx(file: File): Promise<XlsxImportResult> {
   return uploadXlsxImport('/coding-self-audits/import.xlsx', file)
+}
+
+// ---------------------------------------------------------------------------
+// Modul D: RI Pre-Coding Document Checklist APIs (Bonus 4 -> D12, Zero PII)
+// ---------------------------------------------------------------------------
+
+const RI_CHECKLIST_ITEM_LABELS: Readonly<
+  Record<string, { label: string; section: 'A' | 'B1' | 'B2' | 'B3' }>
+> = {
+  resume_medis_ttd: { label: 'Resume Medis lengkap & bertanda tangan DPJP', section: 'A' },
+  diagnosis_jelas: { label: 'Diagnosis Utama & Sekunder jelas & spesifik', section: 'A' },
+  hasil_lab: { label: 'Hasil Laboratorium relevan', section: 'A' },
+  hasil_radiologi: { label: 'Hasil Radiologi / Penunjang diagnostik', section: 'A' },
+  cppt_lengkap: { label: 'CPPT lengkap sesuai perjalanan klinis', section: 'A' },
+  daftar_obat: { label: 'Daftar obat / lembar pemberian terapi & alkes', section: 'A' },
+  lembar_sep: { label: 'Lembar SEP & kelengkapan administrasi', section: 'A' },
+  informed_consent: { label: 'Informed Consent / persetujuan tindakan', section: 'A' },
+  surat_rujukan_spri: { label: 'Surat Rujukan / SPRI / Surat Kontrol', section: 'A' },
+  b1_laporan_operasi: { label: 'Laporan Operasi / Tindakan bertanda tangan', section: 'B1' },
+  b1_laporan_anestesi: { label: 'Laporan Anestesi / Sedasi', section: 'B1' },
+  b1_hasil_pa: { label: 'Hasil Patologi Anatomi (PA) / jaringan', section: 'B1' },
+  b1_checklist_implant: { label: 'Daftar & bukti implan / BHP bedah khusus', section: 'B1' },
+  b2_partograf_persalinan: { label: 'Partograf / Laporan Persalinan', section: 'B2' },
+  b2_resume_bayi: { label: 'Resume / catatan medis bayi baru lahir', section: 'B2' },
+  b2_indikasi_sc: { label: 'Dokumentasi indikasi medis SC / obstetri', section: 'B2' },
+  b3_catatan_icu_ventilator: { label: 'Catatan ICU/NICU/PICU & durasi ventilator', section: 'B3' },
+  b3_catatan_alih_rawat: { label: 'Catatan alih rawat / konsultasi multi-SMF & LOS panjang', section: 'B3' },
+}
+
+function normalizeRIChecklistItemValue(raw: unknown): RIChecklistItemValue {
+  const val = String(raw ?? 'ADA').trim().toUpperCase()
+  if (val === 'KURANG' || val === 'TIDAK' || val === 'MISSING') return 'KURANG'
+  if (val === 'NA' || val === 'N/A' || val === 'TIDAK_RELEVAN') return 'NA'
+  return 'ADA'
+}
+
+function normalizeRIChecklistSpecialCategory(raw: unknown): RIChecklistSpecialCategory | null {
+  const val = String(raw ?? '').trim().toUpperCase()
+  if (val === 'B1_BEDAH' || val === 'BEDAH' || val === 'B1') return 'B1_BEDAH'
+  if (val === 'B2_PERSALINAN' || val === 'PERSALINAN' || val === 'B2') return 'B2_PERSALINAN'
+  if (
+    val === 'B3_INTENSIF_LOS_PANJANG' ||
+    val === 'ICU_LONG_LOS' ||
+    val === 'INTENSIF' ||
+    val === 'B3'
+  ) {
+    return 'B3_INTENSIF_LOS_PANJANG'
+  }
+  return null
+}
+
+function normalizeChecklistItemMap(raw: unknown): Record<string, RIChecklistItemValue> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const result: Record<string, RIChecklistItemValue> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    result[k] = normalizeRIChecklistItemValue(v)
+  }
+  return result
+}
+
+function computeDaysBetweenDates(startIso?: string | null, endIso?: string | null): number | null {
+  if (!startIso || !endIso) return null
+  const start = new Date(`${startIso.slice(0, 10)}T00:00:00Z`)
+  const end = new Date(`${endIso.slice(0, 10)}T00:00:00Z`)
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return null
+  const diffDays = Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24))
+  return diffDays >= 0 ? diffDays : null
+}
+
+function normalizeRIChecklistRecord(raw: RIDocumentChecklist): RIDocumentChecklist {
+  const obj = raw as unknown as Record<string, unknown>
+  const bagianA = normalizeChecklistItemMap(obj.bagian_a_items)
+  const bagianB = normalizeChecklistItemMap(obj.bagian_b_items)
+  const rawCategories = Array.isArray(obj.kategori_khusus) ? obj.kategori_khusus : []
+  const kategoriKhusus: RIChecklistSpecialCategory[] = []
+  for (const cat of rawCategories) {
+    const normalized = normalizeRIChecklistSpecialCategory(cat)
+    if (normalized && !kategoriKhusus.includes(normalized)) {
+      kategoriKhusus.push(normalized)
+    }
+  }
+
+  const countedKurang =
+    Object.values(bagianA).filter((v) => v === 'KURANG').length +
+    Object.values(bagianB).filter((v) => v === 'KURANG').length
+  const jumlahKurang = typeof obj.jumlah_kurang === 'number' ? obj.jumlah_kurang : countedKurang
+  const rawStatus = String(obj.status_berkas ?? '').trim().toUpperCase()
+  const statusBerkas: RIChecklistStatus =
+    rawStatus === 'KURANG' || (rawStatus !== 'LENGKAP' && jumlahKurang > 0) ? 'KURANG' : 'LENGKAP'
+
+  const tglDikembalikan =
+    typeof obj.tgl_dikembalikan === 'string' && obj.tgl_dikembalikan.trim()
+      ? obj.tgl_dikembalikan.slice(0, 10)
+      : null
+  const rawTglLengkap = obj.tgl_kembali_lengkap ?? obj.tgl_lengkap
+  const tglKembaliLengkap =
+    typeof rawTglLengkap === 'string' && rawTglLengkap.trim()
+      ? rawTglLengkap.slice(0, 10)
+      : null
+  const lamaKembaliHari =
+    typeof obj.lama_kembali_hari === 'number'
+      ? obj.lama_kembali_hari
+      : computeDaysBetweenDates(tglDikembalikan, tglKembaliLengkap)
+
+  const catatanRaw = obj.catatan ?? obj.catatan_kekurangan
+
+  return {
+    id: Number(obj.id ?? 0),
+    no_sep: String(obj.no_sep ?? ''),
+    smf_code: String(obj.smf_code ?? ''),
+    ruangan_jenis_kasus:
+      typeof obj.ruangan_jenis_kasus === 'string' ? obj.ruangan_jenis_kasus : null,
+    tgl_pulang:
+      typeof obj.tgl_pulang === 'string' && obj.tgl_pulang.trim()
+        ? obj.tgl_pulang.slice(0, 10)
+        : null,
+    tgl_periksa:
+      typeof obj.tgl_periksa === 'string' && obj.tgl_periksa.trim()
+        ? obj.tgl_periksa.slice(0, 10)
+        : '',
+    tahun: typeof obj.tahun === 'number' ? obj.tahun : undefined,
+    bulan: typeof obj.bulan === 'number' ? obj.bulan : undefined,
+    diperiksa_oleh: typeof obj.diperiksa_oleh === 'string' ? obj.diperiksa_oleh : null,
+    checked_by: typeof obj.checked_by === 'number' ? obj.checked_by : null,
+    bagian_a_items: bagianA,
+    kategori_khusus: kategoriKhusus,
+    bagian_b_items: bagianB,
+    jumlah_kurang: jumlahKurang,
+    status_berkas: statusBerkas,
+    unit_tujuan_kembali:
+      typeof obj.unit_tujuan_kembali === 'string' ? obj.unit_tujuan_kembali : null,
+    tgl_dikembalikan: tglDikembalikan,
+    tgl_kembali_lengkap: tglKembaliLengkap,
+    lama_kembali_hari: lamaKembaliHari,
+    catatan: typeof catatanRaw === 'string' ? catatanRaw : null,
+    created_at: typeof obj.created_at === 'string' ? obj.created_at : undefined,
+    updated_at: typeof obj.updated_at === 'string' ? obj.updated_at : undefined,
+  }
+}
+
+function computeRIChecklistSummaryFromItems(items: RIDocumentChecklist[]): RIChecklistSummary {
+  const totalChecked = items.length
+  let lengkapCount = 0
+  let kurangCount = 0
+  let totalReturnDays = 0
+  let returnedWithDaysCount = 0
+
+  const missingMap = new Map<string, { kurang: number; checked: number }>()
+
+  for (const item of items) {
+    if (item.status_berkas === 'LENGKAP') {
+      lengkapCount += 1
+    } else {
+      kurangCount += 1
+    }
+    if (typeof item.lama_kembali_hari === 'number' && item.lama_kembali_hari >= 0) {
+      totalReturnDays += item.lama_kembali_hari
+      returnedWithDaysCount += 1
+    }
+
+    const combined = { ...item.bagian_a_items, ...item.bagian_b_items }
+    for (const [key, val] of Object.entries(combined)) {
+      if (val === 'NA') continue
+      const cur = missingMap.get(key) ?? { kurang: 0, checked: 0 }
+      cur.checked += 1
+      if (val === 'KURANG') cur.kurang += 1
+      missingMap.set(key, cur)
+    }
+  }
+
+  const byMissingItem: RIChecklistMissingItemMetric[] = Array.from(missingMap.entries())
+    .filter(([, stat]) => stat.kurang > 0)
+    .map(([key, stat]) => {
+      const meta = RI_CHECKLIST_ITEM_LABELS[key]
+      return {
+        item_key: key,
+        label: meta?.label ?? key.replace(/_/g, ' '),
+        section: meta?.section ?? (key.startsWith('b1_') ? 'B1' : key.startsWith('b2_') ? 'B2' : key.startsWith('b3_') ? 'B3' : 'A'),
+        kurang_count: stat.kurang,
+        checked_count: stat.checked,
+        kurang_pct:
+          stat.checked > 0 ? Number(((stat.kurang * 100) / stat.checked).toFixed(2)) : null,
+      }
+    })
+    .sort((a, b) => b.kurang_count - a.kurang_count || (b.kurang_pct ?? 0) - (a.kurang_pct ?? 0))
+
+  return {
+    total_checked: totalChecked,
+    lengkap_count: lengkapCount,
+    kurang_count: kurangCount,
+    kelengkapan_pct:
+      totalChecked > 0 ? Number(((lengkapCount * 100) / totalChecked).toFixed(2)) : null,
+    avg_lama_kembali_hari:
+      returnedWithDaysCount > 0
+        ? Number((totalReturnDays / returnedWithDaysCount).toFixed(2))
+        : null,
+    by_missing_item: byMissingItem,
+  }
+}
+
+function normalizeRIChecklistSummary(raw: Record<string, unknown>): RIChecklistSummary {
+  const totalChecked = Number(raw.total_checked ?? raw.total_berkas ?? 0)
+  const lengkapCount = Number(raw.lengkap_count ?? 0)
+  const kurangCount = Number(raw.kurang_count ?? 0)
+  const rawMissing = Array.isArray(raw.by_missing_item)
+    ? raw.by_missing_item
+    : Array.isArray(raw.top_missing_items)
+      ? raw.top_missing_items
+      : []
+
+  const byMissingItem: RIChecklistMissingItemMetric[] = rawMissing
+    .map((entry) => {
+      const obj = (entry ?? {}) as Record<string, unknown>
+      const key = String(obj.item_key ?? obj.key ?? obj.item ?? '')
+      const meta = RI_CHECKLIST_ITEM_LABELS[key]
+      const kurang = Number(obj.kurang_count ?? obj.count ?? 0)
+      const checked = Number(obj.checked_count ?? obj.total ?? totalChecked)
+      const rawPct = obj.kurang_pct ?? obj.pct
+      return {
+        item_key: key,
+        label: String(obj.label ?? meta?.label ?? key),
+        section: String(obj.section ?? meta?.section ?? 'A'),
+        kurang_count: kurang,
+        checked_count: checked,
+        kurang_pct:
+          typeof rawPct === 'number'
+            ? rawPct
+            : checked > 0
+              ? Number(((kurang * 100) / checked).toFixed(2))
+              : null,
+      }
+    })
+    .filter((m) => m.kurang_count > 0)
+    .sort((a, b) => b.kurang_count - a.kurang_count)
+
+  return {
+    total_checked: totalChecked,
+    lengkap_count: lengkapCount,
+    kurang_count: kurangCount,
+    kelengkapan_pct:
+      typeof raw.kelengkapan_pct === 'number'
+        ? raw.kelengkapan_pct
+        : totalChecked > 0
+          ? Number(((lengkapCount * 100) / totalChecked).toFixed(2))
+          : null,
+    avg_lama_kembali_hari:
+      typeof raw.avg_lama_kembali_hari === 'number' ? raw.avg_lama_kembali_hari : null,
+    by_missing_item: byMissingItem,
+  }
+}
+
+export async function listRIChecklists(
+  query?: Record<string, string | number | boolean | null | undefined>,
+): Promise<RIDocumentChecklist[]> {
+  const res = await apiGet<unknown>('/ri-checklists', query)
+  return unwrapList<RIDocumentChecklist>(res).map(normalizeRIChecklistRecord)
+}
+
+export async function fetchRIChecklistSummary(
+  filters: DashboardFilter,
+): Promise<RIChecklistSummary> {
+  const res = await apiGet<unknown>('/ri-checklists', {
+    tahun: filters.tahun,
+    bulan: filters.bulan ?? undefined,
+    smf_code: filters.smf_code || undefined,
+  })
+  const { data } = unwrapEnvelope<unknown>(res as ApiSuccessEnvelope<unknown>)
+  if (data && typeof data === 'object') {
+    const obj = data as Record<string, unknown>
+    if (obj.summary && typeof obj.summary === 'object') {
+      return normalizeRIChecklistSummary(obj.summary as Record<string, unknown>)
+    }
+    if ('total_checked' in obj || 'kelengkapan_pct' in obj) {
+      return normalizeRIChecklistSummary(obj)
+    }
+    if (Array.isArray(obj.items)) {
+      return computeRIChecklistSummaryFromItems(
+        (obj.items as RIDocumentChecklist[]).map(normalizeRIChecklistRecord),
+      )
+    }
+  }
+  if (Array.isArray(data)) {
+    return computeRIChecklistSummaryFromItems(
+      (data as RIDocumentChecklist[]).map(normalizeRIChecklistRecord),
+    )
+  }
+  return computeRIChecklistSummaryFromItems([])
+}
+
+export async function createRIChecklist(
+  payload: CreateRIChecklistPayload,
+): Promise<RIDocumentChecklist> {
+  const res = await apiPost<RIDocumentChecklist | ApiSuccessEnvelope<RIDocumentChecklist>>(
+    '/ri-checklists',
+    payload,
+  )
+  return normalizeRIChecklistRecord(unwrapEnvelope(res).data)
+}
+
+export async function updateRIChecklist(
+  id: number,
+  payload: UpdateRIChecklistPayload,
+): Promise<RIDocumentChecklist> {
+  const res = await apiPatch<RIDocumentChecklist | ApiSuccessEnvelope<RIDocumentChecklist>>(
+    `/ri-checklists/${id}`,
+    payload,
+  )
+  return normalizeRIChecklistRecord(unwrapEnvelope(res).data)
 }

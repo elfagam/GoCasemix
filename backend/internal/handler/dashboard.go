@@ -26,14 +26,9 @@ func (h *DashboardHandler) Summary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	targets := loadTargets(r.Context(), h.repo)
-	d01Input, err := h.repo.QueryD01Input(r.Context(), filter)
+	d01Input, d02Rows, err := h.repo.QueryDashboardSummary(r.Context(), filter)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "QUERY_ERROR", "Gagal mengambil data D01.", nil)
-		return
-	}
-	d02Rows, err := h.repo.QueryD02Rows(r.Context(), filter)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "QUERY_ERROR", "Gagal mengambil data D02.", nil)
+		writeError(w, http.StatusInternalServerError, "QUERY_ERROR", "Gagal mengambil data D01–D02.", nil)
 		return
 	}
 
@@ -97,8 +92,19 @@ func (h *DashboardHandler) Documentation(w http.ResponseWriter, r *http.Request)
 	d12 := metrics.ComputeD12(d12Rows, targets.Resume24hMinPct)
 	narrative := metrics.GenerateDocumentationNarrative(d12)
 
+	riSummary, err := h.repo.QueryRIDocumentChecklistSummary(r.Context(), repository.RIChecklistFilter{
+		Tahun:   filter.Tahun,
+		Bulan:   filter.Bulan,
+		SMFCode: filter.SMFCode,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "QUERY_ERROR", "Gagal mengambil ringkasan kelengkapan berkas RI.", nil)
+		return
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"d12":       d12,
-		"narrative": narrative,
+		"d12":                     d12,
+		"ri_pre_coding_checklist": riSummary,
+		"narrative":               narrative,
 	}, h.enableIDRG, filter.SMFCode)
 }

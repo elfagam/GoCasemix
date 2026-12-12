@@ -209,15 +209,15 @@ File migrasi:
 ### Phase 5: Modul D — Daftar Periksa Kelengkapan Berkas RI Pre-Koding (Bonus 4 -> D12 Gate) & Hardening
 **Tujuan**: Menutup celah hulu sebelum koding Rawat Inap dimulai dengan checklist 9 butir Bagian A + Bagian B1/B2/B3, melacak durasi pengembalian berkas kurang, dan memperkaya panel D12.
 
-- [ ] **5.1 Backend Repository, Metrics & Handlers (`ri_document_checklists`)**:
+- [x] **5.1 Backend Repository, Metrics & Handlers (`ri_document_checklists`)**:
   - Implementasikan `ListRIChecklists`, `GetRIChecklistByID`, `UpsertRIChecklist`, `UpdateRIChecklistReturn` di `postgres_toolkit.go` & `memory_toolkit.go`.
   - Validasi backend: `no_sep` WAJIB merujuk klaim `jenis_rawat = 'RI'`. Otomatis menghitung `jumlah_kurang` dan memaksa `status_berkas = 'KURANG'` jika ada item `KURANG` (serta mewajibkan `unit_tujuan_kembali` & `tgl_dikembalikan`).
   - Tambahkan `backend/internal/metrics/ri_checklist.go` dan handler `backend/internal/handler/ri_checklist.go`.
   - Integrasikan ringkasan Pre-Coding Completeness ke `GET /api/v1/dashboard/documentation` (field opsional `ri_pre_coding_checklist` agar kontrak D12 eksisting tidak berubah) serta tambahkan sinyal watchlist opsional untuk berkas `KURANG` yang belum kembali > 3 hari kerja.
-- [ ] **5.2 Frontend `QueryDpjpView.vue` & `RiChecklistModal.vue`**:
+- [x] **5.2 Frontend `QueryDpjpView.vue` & `RiChecklistModal.vue`**:
   - Tambahkan sub-panel **"Pre-Coding Gate: Kelengkapan Berkas RI (Bonus 4)"** pada bagian D12 di `QueryDpjpView.vue`: KPI `% Berkas RI Lengkap Pre-Koding`, `Berkas Dikembalikan (Aktif)`, `Rata-rata Lama Kembali (Hari)`, dan daftar butir paling sering kurang.
   - Modal interaktif `RiChecklistModal.vue`: Bagian A (9 butir umum RI) + toggle kondisional Bagian B1 (Bedah), B2 (Persalinan), B3 (ICU/LOS Panjang), tombol cepat **"Tandai Kembali Lengkap"**, dan tombol cetak/salin daftar kekurangan berkas untuk dikirim ke unit asal (Zero-PII).
-- [ ] **5.3 Final Verification & Security Audit**:
+- [x] **5.3 Final Verification & Security Audit**:
   - Jalankan full test suite (`go test ./...`), `npm run type-check && npm run build`, audit Zero-PII di seluruh endpoint & payload `.xlsx`, serta verifikasi A4 print layout.
 
 ---

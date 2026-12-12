@@ -1093,6 +1093,93 @@ export interface SelfAuditSummary {
   by_koder: SelfAuditKoderMetric[]
 }
 
+/** Modul D — Daftar Periksa Kelengkapan Berkas RI Pre-Koding (Bonus 4 -> D12, Zero PII) */
+export type RIChecklistItemValue = 'ADA' | 'KURANG' | 'NA'
+
+export type RIChecklistSpecialCategory =
+  | 'B1_BEDAH'
+  | 'B2_PERSALINAN'
+  | 'B3_INTENSIF_LOS_PANJANG'
+
+export type RIChecklistStatus = 'LENGKAP' | 'KURANG'
+
+export interface RIDocumentChecklist {
+  id: number
+  no_sep: string
+  smf_code: string
+  ruangan_jenis_kasus?: string | null
+  tgl_pulang?: string | null
+  tgl_periksa: string
+  tahun?: number
+  bulan?: number
+  diperiksa_oleh?: string | null
+  checked_by?: number | null
+  bagian_a_items: Record<string, RIChecklistItemValue>
+  kategori_khusus: RIChecklistSpecialCategory[]
+  bagian_b_items: Record<string, RIChecklistItemValue>
+  jumlah_kurang: number
+  status_berkas: RIChecklistStatus
+  unit_tujuan_kembali?: string | null
+  tgl_dikembalikan?: string | null
+  tgl_kembali_lengkap?: string | null
+  lama_kembali_hari?: number | null
+  catatan?: string | null
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CreateRIChecklistPayload {
+  no_sep: string
+  smf_code?: string
+  ruangan_jenis_kasus?: string | null
+  tgl_pulang?: string | null
+  tgl_periksa: string
+  diperiksa_oleh?: string | null
+  bagian_a_items: Record<string, RIChecklistItemValue>
+  kategori_khusus: RIChecklistSpecialCategory[]
+  bagian_b_items: Record<string, RIChecklistItemValue>
+  status_berkas?: RIChecklistStatus
+  unit_tujuan_kembali?: string | null
+  tgl_dikembalikan?: string | null
+  tgl_kembali_lengkap?: string | null
+  catatan?: string | null
+}
+
+export interface UpdateRIChecklistPayload {
+  no_sep?: string
+  smf_code?: string
+  ruangan_jenis_kasus?: string | null
+  tgl_pulang?: string | null
+  tgl_periksa?: string
+  diperiksa_oleh?: string | null
+  bagian_a_items?: Record<string, RIChecklistItemValue>
+  kategori_khusus?: RIChecklistSpecialCategory[]
+  bagian_b_items?: Record<string, RIChecklistItemValue>
+  status_berkas?: RIChecklistStatus
+  unit_tujuan_kembali?: string | null
+  tgl_dikembalikan?: string | null
+  tgl_kembali_lengkap?: string | null
+  catatan?: string | null
+}
+
+export interface RIChecklistMissingItemMetric {
+  item_key: string
+  label: string
+  section: 'A' | 'B1' | 'B2' | 'B3' | string
+  kurang_count: number
+  checked_count: number
+  kurang_pct: number | null
+}
+
+export interface RIChecklistSummary {
+  total_checked: number
+  lengkap_count: number
+  kurang_count: number
+  kelengkapan_pct: number | null
+  avg_lama_kembali_hari: number | null
+  by_missing_item: RIChecklistMissingItemMetric[]
+}
+
 // ---------------------------------------------------------------------------
 // Wave 3 Analytics & Operational DTOs (D10, D13, D14) — 100% Zero PII
 // Exact 1:1 mirror of Phase 3 Backend API contracts
