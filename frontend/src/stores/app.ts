@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { fetchHealth, fetchSettings } from '@/lib/api'
-import { DEFAULT_SMF_OPTIONS, type SelectOption } from '@/lib/format'
+import { fetchHealth, fetchMasterLists, fetchSettings } from '@/lib/api'
+import { DEFAULT_SMF_OPTIONS, formatSmfLabel, type SelectOption } from '@/lib/format'
 import type {
   DashboardFilter,
   HealthResponse,
@@ -44,18 +44,41 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
+  let referenceLoadPromise: Promise<void> | null = null
+
   async function loadReferenceData(force = false): Promise<void> {
     if (settingsLoaded.value && !force) return
-    try {
-      const loaded = await fetchSettings()
-      if (loaded) {
-        settings.value = loaded
+    if (referenceLoadPromise && !force) return referenceLoadPromise
+
+    referenceLoadPromise = (async () => {
+      try {
+        const [settingsResult, smfResult] = await Promise.allSettled([
+          fetchSettings(),
+          fetchMasterLists('SMF'),
+        ])
+
+        if (settingsResult.status === 'fulfilled' && settingsResult.value) {
+          settings.value = settingsResult.value
+        }
+
+        if (smfResult.status === 'fulfilled' && Array.isArray(smfResult.value)) {
+          const mapped = smfResult.value
+            .filter((item) => Boolean(item?.code) && item.is_active !== false)
+            .map((item) => ({
+              value: item.code,
+              label: item.label || formatSmfLabel(item.code),
+            }))
+          if (mapped.length > 0) {
+            smfOptions.value = mapped
+          }
+        }
+      } finally {
+        settingsLoaded.value = true
+        referenceLoadPromise = null
       }
-    } catch {
-      // Tetap gunakan default lokal jika endpoint settings belum tersedia.
-    } finally {
-      settingsLoaded.value = true
-    }
+    })()
+
+    return referenceLoadPromise
   }
 
   function resetFilters(lockedSmfCode = ''): void {

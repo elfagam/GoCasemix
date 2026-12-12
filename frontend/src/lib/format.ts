@@ -113,18 +113,56 @@ export const DEFAULT_SMF_OPTIONS: SelectOption<string>[] = [
   { value: 'BEDAH', label: 'Bedah' },
   { value: 'OBGYN', label: 'Obstetri & Ginekologi' },
   { value: 'ANAK', label: 'Ilmu Kesehatan Anak' },
-  { value: 'JANTUNG', label: 'Jantung & Pembuluh Darah' },
   { value: 'SARAF', label: 'Neurologi / Saraf' },
+  { value: 'JANTUNG', label: 'Jantung & Pembuluh Darah' },
   { value: 'PARU', label: 'Pulmonologi / Paru' },
   { value: 'MATA', label: 'Ilmu Kesehatan Mata' },
   { value: 'THT', label: 'THT-KL' },
-  { value: 'ORTOPEDI', label: 'Ortopedi & Traumatologi' },
+  { value: 'ORTHOPEDI', label: 'Orthopedi & Traumatologi' },
+  { value: 'BEDAH_ONKOLOGI', label: 'Bedah Onkologi' },
+  { value: 'BEDAH_SARAF', label: 'Bedah Saraf' },
+  { value: 'BEDAH_VASKULER', label: 'Bedah Vaskuler' },
+  { value: 'BTKV', label: 'Bedah Toraks, Kardiak & Vaskuler (BTKV)' },
+  { value: 'GIGI_BEDAH_MULUT', label: 'Gigi & Bedah Mulut' },
+  { value: 'HEMODIALISA', label: 'Hemodialisa' },
+  { value: 'IGD', label: 'Instalasi Gawat Darurat (IGD)' },
+  { value: 'JIWA', label: 'Kesehatan Jiwa' },
+  { value: 'KULIT_KELAMIN', label: 'Kulit & Kelamin' },
+  { value: 'ONKOLOGI_GINEKOLOGI', label: 'Onkologi Ginekologi' },
+  { value: 'REHAB_MEDIK', label: 'Rehabilitasi Medik' },
+  { value: 'UROLOGI', label: 'Urologi' },
+  { value: 'UMUM', label: 'Umum' },
 ]
+
+// Names verified against the RSAS Khanza poliklinik master.
+const KHANZA_POLI_LABELS: Readonly<Record<string, string>> = {
+  IGDK: 'IRD — Instalasi Rawat Darurat',
+  LY001: 'Poli Mata',
+  LY002: 'Poli Interna / Penyakit Dalam',
+  LY004: 'Poli Kulit dan Kelamin',
+  LY009: 'Poli Bedah',
+  LY010: 'Poli THT',
+  LY011: 'Poli Ortopedi',
+  LY012: 'Poli Jantung — Cardiac Center',
+  LY014: 'Poli Obstetri dan Ginekologi',
+  LY069: 'Poli Paru dan Saluran Napas',
+  LY076: 'Poli Bedah Saraf',
+  LY121: 'Poli Bedah Mulut',
+  LY131: 'Poli Onkologi',
+  U0035: 'Kemoterapi',
+  U0037: 'Poli BTKV — Bedah Toraks, Kardiak, dan Vaskuler',
+  U0039: 'Poli Bedah Vaskuler',
+  U0044: 'Poli Onkologi Ginekologi',
+}
 
 export function formatSmfLabel(code: string | null | undefined): string {
   if (!code) return 'Semua SMF'
-  const found = DEFAULT_SMF_OPTIONS.find((item) => item.value === code)
+  const normalized = code.trim().toUpperCase()
+  const canonical = normalized === 'ORTOPEDI' ? 'ORTHOPEDI' : normalized
+  const found = DEFAULT_SMF_OPTIONS.find((item) => item.value === canonical)
   if (found) return found.label
+  const poli = KHANZA_POLI_LABELS[normalized]
+  if (poli) return poli
   return code
     .split('_')
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { Filter, Lock, RefreshCw, RotateCcw } from 'lucide-vue-next'
 import { formatSmfLabel, MONTH_OPTIONS } from '@/lib/format'
 import { useAppStore } from '@/stores/app'
@@ -61,11 +61,23 @@ const activeJenisLabel = computed(() => {
   return found ? found.label : 'Semua (RI + RJ)'
 })
 
+onMounted(() => {
+  if (!appStore.settingsLoaded) {
+    void appStore.loadReferenceData()
+  }
+})
+
+function resolveSmfLabel(code: string | null | undefined): string {
+  if (!code) return 'Semua SMF'
+  const found = appStore.smfOptions.find((opt) => opt.value === code)
+  return found ? found.label : formatSmfLabel(code)
+}
+
 const activeSmfLabel = computed(() => {
   if (authStore.isSmfLocked) {
-    return `${formatSmfLabel(authStore.lockedSmfCode)} (Terkunci)`
+    return `${resolveSmfLabel(authStore.lockedSmfCode)} (Terkunci)`
   }
-  return appStore.filters.smf_code ? formatSmfLabel(appStore.filters.smf_code) : 'Semua SMF'
+  return appStore.filters.smf_code ? resolveSmfLabel(appStore.filters.smf_code) : 'Semua SMF'
 })
 
 function handleReset(): void {
@@ -189,10 +201,11 @@ function handleReset(): void {
             @click="emit('refresh')"
           >
             <RefreshCw class="h-3.5 w-3.5" :class="props.loading ? 'animate-spin' : ''" />
-            <span>Muat Ulang</span>
+            <span>{{ props.loading ? 'Memuat…' : 'Muat Ulang' }}</span>
           </button>
         </div>
       </div>
+      <slot name="refresh-status" />
     </section>
 
     <!-- Print-Only Filter Context Strip -->

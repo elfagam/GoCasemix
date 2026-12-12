@@ -35,6 +35,8 @@ import type {
   CreatePendingPayload,
   D01SummaryData,
   D02MonthlyPoint,
+  D04BPJSFilter,
+  D04DetailPage,
   D09CostGapData,
   D11LosReadmisiData,
   D12DocumentationData,
@@ -559,12 +561,17 @@ export async function fetchSettings(): Promise<SystemSettingsMap> {
 }
 
 export async function fetchMasterLists(category?: string): Promise<MasterListItem[]> {
-  const res = await apiGet<MasterListItem[] | ApiSuccessEnvelope<MasterListItem[]>>(
-    '/master-lists',
-    category ? { category } : undefined,
-  )
+  const res = await apiGet<
+    | MasterListItem[]
+    | { items: MasterListItem[] }
+    | ApiSuccessEnvelope<MasterListItem[] | { items: MasterListItem[] }>
+  >('/master-lists', category ? { category } : undefined)
   const { data } = unwrapEnvelope(res)
-  return Array.isArray(data) ? data : []
+  if (Array.isArray(data)) return data
+  if (data && typeof data === 'object' && 'items' in data && Array.isArray(data.items)) {
+    return data.items
+  }
+  return []
 }
 
 // ---------------------------------------------------------------------------
@@ -632,10 +639,10 @@ function unwrapList<T>(payload: unknown): T[] {
   return []
 }
 
-export async function fetchPendingAging(filters: DashboardFilter): Promise<PendingAgingBundle> {
+export async function fetchPendingAging(filters: DashboardFilter, signal?: AbortSignal): Promise<PendingAgingBundle> {
   const res = await apiGet<
     BackendPendingAgingPayload | ApiSuccessEnvelope<BackendPendingAgingPayload>
-  >('/dashboard/pending-aging', buildFilterQuery(filters))
+  >('/dashboard/pending-aging', buildFilterQuery(filters), { signal })
   const { data, meta } = unwrapEnvelope(res)
   return {
     d03: {
@@ -659,6 +666,21 @@ export async function fetchPendingAging(filters: DashboardFilter): Promise<Pendi
     narrative: data.narrative ?? null,
     meta,
   }
+}
+
+export async function fetchD04ClaimDetails(
+  filters: DashboardFilter,
+  bpjs: D04BPJSFilter,
+  noSEP: string,
+  page: number,
+  signal: AbortSignal,
+): Promise<D04DetailPage> {
+  const result = await apiGet<ApiSuccessEnvelope<D04DetailPage>>(
+    '/dashboard/pending-aging/claims',
+    { ...buildFilterQuery(filters), bpjs, page },
+    { signal, headers: noSEP ? { 'X-Claim-SEP': noSEP } : undefined },
+  )
+  return result.data
 }
 
 export async function fetchCodingIdrg(filters: DashboardFilter): Promise<CodingIdrgBundle> {

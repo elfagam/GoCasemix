@@ -163,10 +163,11 @@ export interface SystemSettingsMap {
 }
 
 export interface MasterListItem {
-  category: string
+  category?: string
+  list_type?: string
   code: string
   label: string
-  is_active: boolean
+  is_active?: boolean
   sort_order?: number
 }
 
@@ -504,6 +505,27 @@ export interface D04Result {
   over_60d_nominal: number
   buckets: D04BucketMetric[]
   by_smf: D04SMFMetric[]
+}
+
+export type D04BPJSFilter = '' | 'RECORDED' | 'UNMATCHED'
+
+export interface D04ClaimDetail {
+  no_sep: string
+  tgl_pulang: string
+  jenis_rawat: string
+  smf_code: string
+  status_klaim: ClaimStatus
+  nilai_disetujui: number
+  tgl_verifikasi_bpjs: string | null
+  vklaim_synced_at: string | null
+}
+
+export interface D04DetailPage {
+  items: D04ClaimDetail[]
+  recorded: number
+  unmatched: number
+  page: number
+  page_size: number
 }
 
 export interface BackendPendingAgingPayload {
