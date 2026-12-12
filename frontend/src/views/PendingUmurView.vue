@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import type { EChartsCoreOption } from 'echarts'
 import { AlertCircle, CheckCircle2, Plus, RefreshCw, X } from 'lucide-vue-next'
 import BaseChart from '@/components/BaseChart.vue'
+import D04ClaimDetails from '@/components/D04ClaimDetails.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import KpiCard from '@/components/KpiCard.vue'
 import NarrativeCard from '@/components/NarrativeCard.vue'
@@ -59,6 +60,8 @@ const feedbackMessage = ref<string | null>(null)
 const d03 = ref<D03Result | null>(null)
 const d04 = ref<D04Result | null>(null)
 const apiNarrative = ref<NarrativePayload | null>(null)
+const detailRefreshVersion = ref(0)
+let analyticsRequest: AbortController | undefined
 
 const activeRegisterTab = ref<'pending' | 'dispute'>('pending')
 const pendings = ref<ClaimPending[]>([])
@@ -143,21 +146,27 @@ const BUCKET_STYLES: Record<
 const BUCKET_ORDER: AgingBucket[] = ['HIJAU', 'KUNING', 'ORANYE', 'MERAH', 'KEDALUWARSA']
 
 async function loadAnalytics(): Promise<void> {
+  analyticsRequest?.abort()
+  const request = new AbortController()
+  analyticsRequest = request
   loading.value = true
+  d04.value = null
   errorMessage.value = null
   try {
-    const bundle = await fetchPendingAging(appStore.filters)
+    const bundle = await fetchPendingAging(appStore.filters, request.signal)
+    if (request.signal.aborted) return
     d03.value = bundle.d03
     d04.value = bundle.d04
     apiNarrative.value = bundle.narrative
   } catch (err) {
+    if (request.signal.aborted) return
     if (err instanceof ApiError) {
       errorMessage.value = `${err.message} (${err.code})`
     } else {
       errorMessage.value = 'Gagal memuat data Pending & Umur Klaim (D03–D04) dari server.'
     }
   } finally {
-    loading.value = false
+    if (!request.signal.aborted) loading.value = false
   }
 }
 
@@ -188,6 +197,11 @@ async function loadAll(): Promise<void> {
   await Promise.all([loadAnalytics(), loadRegisters()])
 }
 
+function refreshDashboard() {
+  detailRefreshVersion.value++
+  void loadAll()
+}
+
 watch(
   () => [
     appStore.filters.tahun,
@@ -203,6 +217,7 @@ watch(
 onMounted(() => {
   void loadAll()
 })
+onUnmounted(() => analyticsRequest?.abort())
 
 const normalizedBuckets = computed<D04BucketMetric[]>(() => {
   const byKey = new Map<AgingBucket, D04BucketMetric>()
@@ -232,7 +247,7 @@ const effectiveNarrative = computed<NarrativePayload | null>(() => {
   const severity = overdue > 0 || over60 > 0 ? 'CRITICAL' : (d03.value?.open_pending_count ?? 0) > 0 ? 'WARNING' : 'OK'
   const bullets: string[] = [
     `Pending terbuka: ${formatInteger(d03.value?.open_pending_count ?? 0)} kasus, dengan ${formatInteger(overdue)} kasus melewati tenggat internal.`,
-    `Umur klaim belum terkirim > 60 hari (Oranye/Merah/Kedaluwarsa): ${formatInteger(over60)} berkas (${formatRupiah(d04.value?.over_60d_nominal ?? 0)}).`,
+    `SEP dengan tanggal kirim kosong dan umur > 60 hari: ${formatInteger(over60)} berkas (${formatRupiah(d04.value?.over_60d_nominal ?? 0)}).`,
   ]
   if (topCause) {
     bullets.push(
@@ -241,7 +256,7 @@ const effectiveNarrative = computed<NarrativePayload | null>(() => {
   }
   return {
     severity,
-    headline: `Tercatat ${formatInteger(d03.value?.total_pending_count ?? 0)} klaim pending (${formatRupiah(d03.value?.total_pending_nominal ?? 0)}) dan ${formatInteger(d04.value?.total_unsent_count ?? 0)} berkas belum terkirim.`,
+    headline: `Tercatat ${formatInteger(d03.value?.total_pending_count ?? 0)} klaim pending (${formatRupiah(d03.value?.total_pending_nominal ?? 0)}) dan ${formatInteger(d04.value?.total_unsent_count ?? 0)} SEP dengan tanggal kirim kosong.`,
     bullets,
   }
 })
@@ -389,7 +404,7 @@ const d04BucketsChartOption = computed<EChartsCoreOption | null>(() => {
     },
     series: [
       {
-        name: 'Belum Terkirim',
+        name: 'Tanggal Kirim Kosong',
         type: 'bar',
         barMaxWidth: 44,
         data: buckets.map((b) => ({
@@ -587,7 +602,7 @@ function disputeStatusBadge(status: DisputeStatus): string {
 <template>
   <div class="space-y-6">
     <!-- Global Filter Bar -->
-    <FilterBar :loading="loading" @refresh="loadAll()" />
+    <FilterBar :loading="loading" @refresh="refreshDashboard" />
 
     <!-- Error / Feedback Alerts -->
     <div
@@ -626,7 +641,7 @@ function disputeStatusBadge(status: DisputeStatus): string {
     <NarrativeCard
       :narrative="effectiveNarrative"
       title="Jawaban Singkat — Klaim Pending, Dispute & Umur Berkas (D03–D04)"
-      subtitle="Analisis penyebab pending tertinggi, kepatuhan tenggat internal, serta risiko kedaluwarsa 180 hari"
+      subtitle="Penyebab pending, kepatuhan tenggat internal, dan umur SEP dengan tanggal kirim kosong"
       :loading="loading"
     />
 
@@ -665,7 +680,7 @@ function disputeStatusBadge(status: DisputeStatus): string {
       />
       <KpiCard
         code="D04"
-        label="Belum Kirim > 60 Hari"
+        label="Tanggal Kirim Kosong > 60 Hari"
         :value="d04?.over_60d_count ?? null"
         format="integer"
         target-label="Oranye + Merah + Kedaluwarsa"
@@ -718,11 +733,12 @@ function disputeStatusBadge(status: DisputeStatus): string {
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 class="text-sm font-bold text-slate-900">
-            D04 — Umur Klaim Belum Terkirim (5 Bucket Hari Kalender)
+            D04 — Umur Klaim dengan Tanggal Kirim Kosong
           </h2>
-          <p class="text-xs text-slate-500">
-            Total belum kirim: <strong>{{ formatInteger(d04?.total_unsent_count ?? 0) }} SEP</strong>
-            ({{ formatRupiah(d04?.total_unsent_nominal ?? 0) }}) · Batas kedaluwarsa klaim BPJS 180 hari.
+          <p v-if="d04" class="text-xs text-slate-500">
+            <strong>{{ formatInteger(d04.total_unsent_count) }} SEP</strong>
+            dengan tanggal kirim kosong · {{ formatRupiah(d04.total_unsent_nominal) }} tarif INA-CBG.
+            D04 memakai periode tanggal pulang dan dapat mencakup SEP yang sudah tercatat di BPJS.
           </p>
         </div>
       </div>
@@ -749,50 +765,65 @@ function disputeStatusBadge(status: DisputeStatus): string {
         </div>
       </div>
 
-      <div class="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-5">
+      <div class="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-5 lg:items-start">
         <div class="lg:col-span-3">
           <BaseChart
             :option="d04BucketsChartOption"
             :loading="loading"
-            height="250px"
-            empty-text="Tidak ada klaim belum terkirim pada filter ini."
-            aria-label="Grafik D04 Bucket Umur Klaim Belum Terkirim"
+            height="280px"
+            empty-text="Tidak ada SEP dengan tanggal kirim kosong pada filter ini."
+            aria-label="Grafik D04 umur klaim dengan tanggal kirim kosong"
           />
         </div>
 
-        <div class="overflow-x-auto lg:col-span-2">
-          <table class="min-w-full divide-y divide-slate-200 text-xs">
-            <thead class="bg-slate-50 text-left font-semibold uppercase tracking-wide text-slate-500">
-              <tr>
-                <th class="px-3 py-2.5">SMF</th>
-                <th class="px-3 py-2.5 text-right">Belum Kirim</th>
-                <th class="px-3 py-2.5 text-right">&gt; 60 Hari</th>
-                <th class="px-3 py-2.5 text-right">Nominal</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-100 bg-white text-slate-700">
-              <tr v-if="(d04?.by_smf ?? []).length === 0">
-                <td colspan="4" class="px-3 py-6 text-center text-slate-500">
-                  Tidak ada antrean belum kirim per SMF.
-                </td>
-              </tr>
-              <tr v-for="row in d04?.by_smf ?? []" :key="row.smf_code" class="hover:bg-slate-50/70">
-                <td class="px-3 py-2 font-semibold text-slate-900">
-                  {{ formatSmfLabel(row.smf_code) }}
-                </td>
-                <td class="px-3 py-2 text-right tabular-nums">{{ formatInteger(row.count) }}</td>
-                <td
-                  class="px-3 py-2 text-right font-semibold tabular-nums"
-                  :class="row.over_60d_count > 0 ? 'text-rose-700' : 'text-slate-500'"
-                >
-                  {{ formatInteger(row.over_60d_count) }}
-                </td>
-                <td class="px-3 py-2 text-right tabular-nums">{{ formatRupiahCompact(row.nominal) }}</td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="lg:col-span-2">
+          <div class="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div class="max-h-[260px] overflow-x-auto overflow-y-auto print:max-h-none print:overflow-visible">
+              <table class="min-w-full divide-y divide-slate-200 text-xs">
+                <thead class="sticky top-0 z-10 bg-slate-50 text-left font-semibold uppercase tracking-wide text-slate-500 shadow-[inset_0_-1px_0_#e2e8f0]">
+                  <tr>
+                    <th class="px-3 py-2">SMF / Poli</th>
+                    <th class="px-3 py-2 text-right">Tanggal Kirim Kosong</th>
+                    <th class="px-3 py-2 text-right">&gt; 60 Hari</th>
+                    <th class="px-3 py-2 text-right">Nominal</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 bg-white text-slate-700">
+                  <tr v-if="(!d04 || d04.by_smf.length === 0) && !loading">
+                    <td colspan="4" class="px-3 py-6 text-center text-slate-500">
+                      Tidak ada SEP dengan tanggal kirim kosong per SMF.
+                    </td>
+                  </tr>
+                  <tr v-for="row in d04?.by_smf ?? []" :key="row.smf_code" class="hover:bg-slate-50/70">
+                    <td class="px-3 py-1.5 font-semibold text-slate-900" :title="row.smf_code">
+                      {{ formatSmfLabel(row.smf_code) }}
+                    </td>
+                    <td class="px-3 py-1.5 text-right tabular-nums">{{ formatInteger(row.count) }}</td>
+                    <td
+                      class="px-3 py-1.5 text-right font-semibold tabular-nums"
+                      :class="row.over_60d_count > 0 ? 'text-rose-700' : 'text-slate-500'"
+                    >
+                      {{ formatInteger(row.over_60d_count) }}
+                    </td>
+                    <td class="px-3 py-1.5 text-right tabular-nums">{{ formatRupiahCompact(row.nominal) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div
+              v-if="d04 && d04.by_smf.length > 6"
+              class="no-print border-t border-slate-100 bg-slate-50/70 px-3 py-1.5 text-right text-[11px] text-slate-500"
+            >
+              Menampilkan {{ formatInteger(d04.by_smf.length) }} SMF · gulir untuk melihat semua
+            </div>
+          </div>
         </div>
       </div>
+      <D04ClaimDetails
+        v-if="authStore.user?.permissions?.includes('dashboard:claim_audit')"
+        :filters="appStore.filters"
+        :refresh-version="detailRefreshVersion"
+      />
     </section>
 
     <!-- Operational Register: Pending & Dispute (Zero PII) -->
