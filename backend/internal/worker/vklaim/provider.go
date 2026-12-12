@@ -27,7 +27,10 @@ func NewMockAdapter() *MockAdapter {
 	return &MockAdapter{}
 }
 
-func (m *MockAdapter) FetchClaimMonitoring(_ context.Context, tglPulang time.Time, _ string, _ string) ([]VKlaimRecord, error) {
+func (m *MockAdapter) FetchClaimMonitoring(_ context.Context, tglPulang time.Time, jenisRawat string, _ string) ([]VKlaimRecord, error) {
+	if jenisRawat != "" && jenisRawat != "RI" {
+		return nil, nil
+	}
 	verified := tglPulang.UTC()
 	return []VKlaimRecord{
 		{

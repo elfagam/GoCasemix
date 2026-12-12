@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,18 +11,16 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rsas/gocasemix/backend/internal/auth"
 	"github.com/rsas/gocasemix/backend/internal/config"
 	"github.com/rsas/gocasemix/backend/internal/db"
+	"github.com/rsas/gocasemix/backend/internal/handler"
+	"github.com/rsas/gocasemix/backend/internal/repository"
+	"github.com/rsas/gocasemix/backend/internal/worker"
+	"github.com/rsas/gocasemix/backend/internal/worker/eklaim"
+	"github.com/rsas/gocasemix/backend/internal/worker/simrs"
+	"github.com/rsas/gocasemix/backend/internal/worker/vklaim"
 )
-
-type healthResponse struct {
-	Status     string    `json:"status"`
-	Service    string    `json:"service"`
-	Env        string    `json:"env"`
-	EnableIDRG bool      `json:"enable_idrg"`
-	DBStatus   string    `json:"db_status"`
-	Timestamp  time.Time `json:"timestamp"`
-}
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -36,59 +33,51 @@ func main() {
 	}
 
 	var pgPool *db.Pool
+	var repo repository.Repository
 	if cfg.DatabaseURL != "" {
 		pool, err := db.NewPostgresPool(context.Background(), cfg)
 		if err != nil {
-			logger.Warn("database connection unavailable at startup; running in degraded health mode", "error", err)
+			logger.Warn("database connection unavailable at startup; falling back to in-memory repository", "error", err)
+			repo = repository.NewMemoryRepository()
 		} else {
 			pgPool = pool
 			defer pgPool.Close()
+			repo = repository.NewPostgresRepository(pgPool)
 			logger.Info("connected to PostgreSQL pool")
 		}
 	} else {
-		logger.Info("DATABASE_URL not configured; starting API without database pool")
+		logger.Info("DATABASE_URL not configured; using in-memory repository fallback for local development")
+		repo = repository.NewMemoryRepository()
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-	})
+	tokenMgr, err := auth.NewTokenManager(cfg.JWTSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL, cfg.CookieSecure)
+	if err != nil {
+		logger.Error("failed to initialize token manager", "error", err)
+		os.Exit(1)
+	}
 
-	mux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) {
-		dbStatus := "not_configured"
-		httpStatus := http.StatusOK
-
-		if pgPool != nil {
-			if err := pgPool.HealthCheck(r.Context()); err != nil {
-				dbStatus = "unreachable"
-				httpStatus = http.StatusServiceUnavailable
-			} else {
-				dbStatus = "ok"
-			}
-		}
-
-		resp := healthResponse{
-			Status:     "ok",
-			Service:    "casemix-api",
-			Env:        cfg.AppEnv,
+	syncEngine := worker.NewEngine(
+		repo,
+		simrs.NewMockAdapter(),
+		eklaim.NewMockAdapter(cfg.EnableIDRG),
+		vklaim.NewMockAdapter(),
+		worker.EngineOptions{
 			EnableIDRG: cfg.EnableIDRG,
-			DBStatus:   dbStatus,
-			Timestamp:  time.Now().UTC(),
-		}
-		if httpStatus != http.StatusOK {
-			resp.Status = "degraded"
-		}
+			Logger:     logger,
+		},
+	)
 
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(httpStatus)
-		_ = json.NewEncoder(w).Encode(resp)
+	router := handler.NewRouter(handler.RouterDeps{
+		Config: cfg,
+		Pool:   pgPool,
+		Repo:   repo,
+		Tokens: tokenMgr,
+		Engine: syncEngine,
 	})
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.APIPort),
-		Handler:           mux,
+		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -101,6 +90,7 @@ func main() {
 			"port", cfg.APIPort,
 			"env", cfg.AppEnv,
 			"enable_idrg", cfg.EnableIDRG,
+			"db_connected", pgPool != nil,
 		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err

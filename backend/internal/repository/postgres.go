@@ -1,0 +1,652 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/rsas/gocasemix/backend/internal/db"
+	"github.com/rsas/gocasemix/backend/internal/metrics"
+	"github.com/rsas/gocasemix/backend/internal/middleware"
+	"github.com/rsas/gocasemix/backend/internal/worker"
+	"github.com/rsas/gocasemix/backend/internal/worker/eklaim"
+	"github.com/rsas/gocasemix/backend/internal/worker/simrs"
+	"github.com/rsas/gocasemix/backend/internal/worker/vklaim"
+)
+
+// allowedMVWhitelist prevents SQL injection when executing REFRESH MATERIALIZED VIEW CONCURRENTLY.
+var allowedMVWhitelist = map[string]bool{
+	"mv_d01_d02_claim_monthly":     true,
+	"mv_d03_pending_summary":       true,
+	"mv_d04_claim_aging":           true,
+	"mv_d05_coding_accuracy":       true,
+	"mv_d06_d07_idrg_severity":     true,
+	"mv_d08_dpjp_query_summary":    true,
+	"mv_d09_d11_cost_los_readmisi": true,
+	"mv_d14_coder_productivity":    true,
+}
+
+// PostgresRepository implements Repository backed by PostgreSQL 16+ (pgx/v5).
+type PostgresRepository struct {
+	pool *db.Pool
+}
+
+// NewPostgresRepository wraps an initialized PostgreSQL connection pool.
+func NewPostgresRepository(pool *db.Pool) *PostgresRepository {
+	return &PostgresRepository{pool: pool}
+}
+
+func (r *PostgresRepository) GetUserByUsername(ctx context.Context, username string) (*UserRecord, error) {
+	const q = `
+		SELECT id, username, full_name, password_hash, role_code, smf_code, kode_koder, is_active, last_login_at
+		FROM users
+		WHERE username = $1
+	`
+	var u UserRecord
+	err := r.pool.QueryRow(ctx, q, username).Scan(
+		&u.ID, &u.Username, &u.FullName, &u.PasswordHash, &u.RoleCode,
+		&u.SMFCode, &u.KodeKoder, &u.IsActive, &u.LastLoginAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (r *PostgresRepository) GetUserByID(ctx context.Context, id int64) (*UserRecord, error) {
+	const q = `
+		SELECT id, username, full_name, password_hash, role_code, smf_code, kode_koder, is_active, last_login_at
+		FROM users
+		WHERE id = $1
+	`
+	var u UserRecord
+	err := r.pool.QueryRow(ctx, q, id).Scan(
+		&u.ID, &u.Username, &u.FullName, &u.PasswordHash, &u.RoleCode,
+		&u.SMFCode, &u.KodeKoder, &u.IsActive, &u.LastLoginAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (r *PostgresRepository) UpdateUserLastLogin(ctx context.Context, userID int64, ts time.Time) error {
+	_, err := r.pool.Exec(ctx, `UPDATE users SET last_login_at = $1, updated_at = NOW() WHERE id = $2`, ts, userID)
+	return err
+}
+
+func (r *PostgresRepository) CreateRefreshToken(ctx context.Context, tok RefreshTokenRecord) (int64, error) {
+	const q = `
+		INSERT INTO user_refresh_tokens (user_id, token_family_id, token_hash, expires_at, user_agent, ip_address)
+		VALUES ($1, $2::uuid, $3, $4, $5, $6::inet)
+		RETURNING id
+	`
+	var id int64
+	err := r.pool.QueryRow(ctx, q, tok.UserID, tok.TokenFamilyID, tok.TokenHash, tok.ExpiresAt, tok.UserAgent, tok.IPAddress).Scan(&id)
+	return id, err
+}
+
+func (r *PostgresRepository) GetRefreshTokenByHash(ctx context.Context, tokenHash string) (*RefreshTokenRecord, error) {
+	const q = `
+		SELECT id, user_id, token_family_id::text, token_hash, expires_at, revoked_at, replaced_by_id
+		FROM user_refresh_tokens
+		WHERE token_hash = $1
+	`
+	var rec RefreshTokenRecord
+	err := r.pool.QueryRow(ctx, q, tokenHash).Scan(
+		&rec.ID, &rec.UserID, &rec.TokenFamilyID, &rec.TokenHash,
+		&rec.ExpiresAt, &rec.RevokedAt, &rec.ReplacedByID,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+func (r *PostgresRepository) RotateRefreshToken(ctx context.Context, oldID int64, newTok RefreshTokenRecord) (int64, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var newID int64
+	err = tx.QueryRow(ctx, `
+		INSERT INTO user_refresh_tokens (user_id, token_family_id, token_hash, expires_at, user_agent, ip_address)
+		VALUES ($1, $2::uuid, $3, $4, $5, $6::inet)
+		RETURNING id
+	`, newTok.UserID, newTok.TokenFamilyID, newTok.TokenHash, newTok.ExpiresAt, newTok.UserAgent, newTok.IPAddress).Scan(&newID)
+	if err != nil {
+		return 0, err
+	}
+
+	_, err = tx.Exec(ctx, `
+		UPDATE user_refresh_tokens SET revoked_at = NOW(), replaced_by_id = $1 WHERE id = $2
+	`, newID, oldID)
+	if err != nil {
+		return 0, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return newID, nil
+}
+
+func (r *PostgresRepository) RevokeRefreshTokenByHash(ctx context.Context, tokenHash string) error {
+	_, err := r.pool.Exec(ctx, `UPDATE user_refresh_tokens SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL`, tokenHash)
+	return err
+}
+
+func (r *PostgresRepository) RevokeRefreshTokenFamily(ctx context.Context, familyID string) error {
+	_, err := r.pool.Exec(ctx, `UPDATE user_refresh_tokens SET revoked_at = NOW() WHERE token_family_id = $1::uuid AND revoked_at IS NULL`, familyID)
+	return err
+}
+
+func (r *PostgresRepository) InsertAuditLog(ctx context.Context, entry middleware.AuditEntry) error {
+	const q = `
+		INSERT INTO audit_logs (actor_id, actor_role, action, entity_type, entity_id, before_state, after_state, reason, ip_address)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::inet)
+	`
+	var beforeArg, afterArg any
+	if len(entry.BeforeState) > 0 {
+		beforeArg = string(entry.BeforeState)
+	}
+	if len(entry.AfterState) > 0 {
+		afterArg = string(entry.AfterState)
+	}
+	_, err := r.pool.Exec(ctx, q,
+		entry.ActorID, entry.ActorRole, entry.Action, entry.EntityType, entry.EntityID,
+		beforeArg, afterArg, entry.Reason, entry.IPAddress,
+	)
+	return err
+}
+
+// Worker A: Upsert strictly SIMRS-owned columns by no_sep.
+func (r *PostgresRepository) UpsertClaimFromSIMRS(ctx context.Context, ep simrs.SIMRSEpisode) error {
+	const q = `
+		INSERT INTO claims (
+			no_sep, tgl_pulang, jenis_rawat, smf_code, kelas_rawat, kode_dpjp,
+			biaya_riil_rs, los_hari, is_resume_24_jam, resume_signed_at,
+			is_readmisi_30_hari, hari_sejak_pulang_terakhir, simrs_updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		ON CONFLICT (no_sep) DO UPDATE SET
+			tgl_pulang = EXCLUDED.tgl_pulang,
+			jenis_rawat = EXCLUDED.jenis_rawat,
+			smf_code = EXCLUDED.smf_code,
+			kelas_rawat = EXCLUDED.kelas_rawat,
+			kode_dpjp = EXCLUDED.kode_dpjp,
+			biaya_riil_rs = EXCLUDED.biaya_riil_rs,
+			los_hari = EXCLUDED.los_hari,
+			is_resume_24_jam = EXCLUDED.is_resume_24_jam,
+			resume_signed_at = EXCLUDED.resume_signed_at,
+			is_readmisi_30_hari = EXCLUDED.is_readmisi_30_hari,
+			hari_sejak_pulang_terakhir = EXCLUDED.hari_sejak_pulang_terakhir,
+			simrs_updated_at = EXCLUDED.simrs_updated_at,
+			updated_at = NOW()
+	`
+	_, err := r.pool.Exec(ctx, q,
+		ep.NoSEP, ep.TglPulang, ep.JenisRawat, ep.SMFCode, ep.KelasRawat, ep.KodeDPJP,
+		ep.BiayaRiilRS, ep.LOSHari, ep.IsResume24Jam, ep.ResumeSignedAt,
+		ep.IsReadmisi30Hari, ep.HariSejakPulangTerakhir, ep.SIMRSUpdatedAt,
+	)
+	return err
+}
+
+func (r *PostgresRepository) ListPendingEKlaimSEPs(ctx context.Context, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	const q = `
+		SELECT no_sep
+		FROM claims
+		WHERE eklaim_synced_at IS NULL OR simrs_updated_at > eklaim_synced_at
+		ORDER BY simrs_updated_at ASC NULLS FIRST
+		LIMIT $1
+	`
+	rows, err := r.pool.Query(ctx, q, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var seps []string
+	for rows.Next() {
+		var sep string
+		if err := rows.Scan(&sep); err != nil {
+			return nil, err
+		}
+		seps = append(seps, sep)
+	}
+	return seps, rows.Err()
+}
+
+// Worker B: Update strictly E-Klaim/iDRG columns and safely promote BELUM_KIRIM -> TERKIRIM.
+func (r *PostgresRepository) UpdateClaimFromEKlaim(ctx context.Context, res eklaim.EKlaimGroupingResult, enableIDRG bool) error {
+	var idrgCode, sevIDRG *string
+	var tarifIDRG *int64
+	if enableIDRG {
+		idrgCode = res.IDRGCode
+		sevIDRG = res.SeverityIDRG
+		tarifIDRG = res.TarifIDRGSimulasi
+	}
+	const q = `
+		UPDATE claims SET
+			kode_koder = $2,
+			kelompok_kasus = $3,
+			ina_cbg_code = $4,
+			severity_inacbg = $5,
+			tarif_inacbg = $6,
+			tgl_kirim_klaim = $7,
+			idrg_code = COALESCE($8, idrg_code),
+			severity_idrg = COALESCE($9, severity_idrg),
+			tarif_idrg_simulasi = COALESCE($10, tarif_idrg_simulasi),
+			status_klaim = CASE
+				WHEN $7 IS NOT NULL AND status_klaim = 'BELUM_KIRIM' THEN 'TERKIRIM'
+				ELSE status_klaim
+			END,
+			eklaim_synced_at = NOW(),
+			updated_at = NOW()
+		WHERE no_sep = $1
+	`
+	_, err := r.pool.Exec(ctx, q,
+		res.NoSEP, res.KodeKoder, res.KelompokKasus, res.INACBGCode,
+		res.SeverityINACBG, res.TarifINACBG, res.TglKirimKlaim,
+		idrgCode, sevIDRG, tarifIDRG,
+	)
+	return err
+}
+
+// Worker C: Update strictly V-Klaim columns (status_klaim, nilai_disetujui, tgl_verifikasi_bpjs).
+func (r *PostgresRepository) UpdateClaimFromVKlaim(ctx context.Context, rec vklaim.VKlaimRecord) error {
+	const q = `
+		UPDATE claims SET
+			status_klaim = $2,
+			nilai_disetujui = $3,
+			tgl_verifikasi_bpjs = $4,
+			vklaim_synced_at = NOW(),
+			updated_at = NOW()
+		WHERE no_sep = $1
+	`
+	_, err := r.pool.Exec(ctx, q, rec.NoSEP, rec.StatusKlaim, rec.NilaiDisetujui, rec.TglVerifikasiBPJS)
+	return err
+}
+
+func (r *PostgresRepository) GetCheckpoint(ctx context.Context, workerName string) (worker.Checkpoint, error) {
+	const q = `
+		SELECT worker_name, last_watermark_ts, last_watermark_date, COALESCE(last_cursor, ''),
+		       last_status, consecutive_fails, circuit_open_until, last_run_at, last_success_at
+		FROM sync_checkpoints
+		WHERE worker_name = $1
+	`
+	var cp worker.Checkpoint
+	err := r.pool.QueryRow(ctx, q, workerName).Scan(
+		&cp.WorkerName, &cp.LastWatermarkTS, &cp.LastWatermarkDay, &cp.LastCursor,
+		&cp.LastStatus, &cp.ConsecutiveFails, &cp.CircuitOpenUntil, &cp.LastRunAt, &cp.LastSuccessAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return worker.Checkpoint{WorkerName: workerName, LastStatus: "IDLE"}, nil
+	}
+	return cp, err
+}
+
+func (r *PostgresRepository) SaveCheckpoint(ctx context.Context, cp worker.Checkpoint) error {
+	const q = `
+		INSERT INTO sync_checkpoints (
+			worker_name, last_watermark_ts, last_watermark_date, last_cursor,
+			last_status, consecutive_fails, circuit_open_until, last_run_at, last_success_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW())
+		ON CONFLICT (worker_name) DO UPDATE SET
+			last_watermark_ts = EXCLUDED.last_watermark_ts,
+			last_watermark_date = EXCLUDED.last_watermark_date,
+			last_cursor = EXCLUDED.last_cursor,
+			last_status = EXCLUDED.last_status,
+			consecutive_fails = EXCLUDED.consecutive_fails,
+			circuit_open_until = EXCLUDED.circuit_open_until,
+			last_run_at = EXCLUDED.last_run_at,
+			last_success_at = EXCLUDED.last_success_at,
+			updated_at = NOW()
+	`
+	_, err := r.pool.Exec(ctx, q,
+		cp.WorkerName, cp.LastWatermarkTS, cp.LastWatermarkDay, cp.LastCursor,
+		cp.LastStatus, cp.ConsecutiveFails, cp.CircuitOpenUntil, cp.LastRunAt, cp.LastSuccessAt,
+	)
+	return err
+}
+
+func (r *PostgresRepository) CreateSyncLog(ctx context.Context, l worker.SyncLog) (int64, error) {
+	const q = `
+		INSERT INTO sync_logs (worker_name, started_at, status)
+		VALUES ($1, $2, $3)
+		RETURNING id
+	`
+	var id int64
+	err := r.pool.QueryRow(ctx, q, l.WorkerName, l.StartedAt, l.Status).Scan(&id)
+	return id, err
+}
+
+func (r *PostgresRepository) FinishSyncLog(ctx context.Context, l worker.SyncLog) error {
+	const q = `
+		UPDATE sync_logs SET
+			finished_at = $2,
+			status = $3,
+			records_fetched = $4,
+			records_upserted = $5,
+			records_failed = $6,
+			error_summary = NULLIF($7, ''),
+			duration_ms = $8
+		WHERE id = $1
+	`
+	_, err := r.pool.Exec(ctx, q,
+		l.ID, l.FinishedAt, l.Status, l.RecordsFetched, l.RecordsUpserted,
+		l.RecordsFailed, l.ErrorSummary, l.DurationMS,
+	)
+	return err
+}
+
+func (r *PostgresRepository) ListSyncCheckpoints(ctx context.Context) ([]worker.Checkpoint, error) {
+	const q = `
+		SELECT worker_name, last_watermark_ts, last_watermark_date, COALESCE(last_cursor, ''),
+		       last_status, consecutive_fails, circuit_open_until, last_run_at, last_success_at
+		FROM sync_checkpoints
+		ORDER BY worker_name ASC
+	`
+	rows, err := r.pool.Query(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []worker.Checkpoint
+	for rows.Next() {
+		var cp worker.Checkpoint
+		if err := rows.Scan(
+			&cp.WorkerName, &cp.LastWatermarkTS, &cp.LastWatermarkDay, &cp.LastCursor,
+			&cp.LastStatus, &cp.ConsecutiveFails, &cp.CircuitOpenUntil, &cp.LastRunAt, &cp.LastSuccessAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, cp)
+	}
+	return out, rows.Err()
+}
+
+func (r *PostgresRepository) ListRecentSyncLogs(ctx context.Context, limit int) ([]worker.SyncLog, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	const q = `
+		SELECT id, worker_name, started_at, finished_at, status,
+		       records_fetched, records_upserted, records_failed,
+		       COALESCE(error_summary, ''), COALESCE(duration_ms, 0)
+		FROM sync_logs
+		ORDER BY started_at DESC
+		LIMIT $1
+	`
+	rows, err := r.pool.Query(ctx, q, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []worker.SyncLog
+	for rows.Next() {
+		var l worker.SyncLog
+		if err := rows.Scan(
+			&l.ID, &l.WorkerName, &l.StartedAt, &l.FinishedAt, &l.Status,
+			&l.RecordsFetched, &l.RecordsUpserted, &l.RecordsFailed,
+			&l.ErrorSummary, &l.DurationMS,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func (r *PostgresRepository) RefreshMaterializedViews(ctx context.Context, views []string) error {
+	for _, v := range views {
+		if !allowedMVWhitelist[v] {
+			return fmt.Errorf("disallowed materialized view name: %s", v)
+		}
+		if _, err := r.pool.Exec(ctx, "REFRESH MATERIALIZED VIEW CONCURRENTLY "+v); err != nil {
+			return fmt.Errorf("refresh %s: %w", v, err)
+		}
+	}
+	return nil
+}
+
+func (r *PostgresRepository) ListSettings(ctx context.Context) ([]SystemSetting, error) {
+	const q = `
+		SELECT key, value, value_type, category, description, updated_at
+		FROM system_settings
+		ORDER BY category, key
+	`
+	rows, err := r.pool.Query(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []SystemSetting
+	for rows.Next() {
+		var s SystemSetting
+		if err := rows.Scan(&s.Key, &s.Value, &s.ValueType, &s.Category, &s.Description, &s.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (r *PostgresRepository) UpsertSettings(ctx context.Context, updates map[string]string, updatedBy *int64) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for k, v := range updates {
+		_, err := tx.Exec(ctx, `
+			UPDATE system_settings SET value = $2, updated_by = $3, updated_at = NOW()
+			WHERE key = $1
+		`, k, v, updatedBy)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func buildClaimFilterClause(filter DashboardFilter, tahunCol, bulanCol string) (string, []any) {
+	var conds []string
+	var args []any
+	idx := 1
+
+	if filter.Tahun > 0 {
+		conds = append(conds, fmt.Sprintf("%s = $%d", tahunCol, idx))
+		args = append(args, filter.Tahun)
+		idx++
+	}
+	if filter.Bulan != nil && *filter.Bulan >= 1 && *filter.Bulan <= 12 {
+		conds = append(conds, fmt.Sprintf("%s = $%d", bulanCol, idx))
+		args = append(args, *filter.Bulan)
+		idx++
+	}
+	if filter.JenisRawat == "RI" || filter.JenisRawat == "RJ" {
+		conds = append(conds, fmt.Sprintf("jenis_rawat = $%d", idx))
+		args = append(args, filter.JenisRawat)
+		idx++
+	}
+	if filter.SMFCode != "" {
+		conds = append(conds, fmt.Sprintf("smf_code = $%d", idx))
+		args = append(args, filter.SMFCode)
+		idx++
+	}
+	if len(conds) == 0 {
+		return "", args
+	}
+	return " WHERE " + strings.Join(conds, " AND "), args
+}
+
+func (r *PostgresRepository) QueryD01Input(ctx context.Context, filter DashboardFilter) (metrics.D01Input, error) {
+	where, args := buildClaimFilterClause(filter, "tahun_pulang", "bulan_pulang")
+	q := `
+		SELECT
+			COALESCE(SUM(total_sep), 0)::BIGINT,
+			COALESCE(SUM(total_sep) FILTER (WHERE status_klaim <> 'BELUM_KIRIM'), 0)::BIGINT,
+			COALESCE(SUM(total_sep) FILTER (WHERE status_klaim = 'PENDING'), 0)::BIGINT,
+			COALESCE(SUM(sum_tarif_inacbg) FILTER (WHERE status_klaim <> 'BELUM_KIRIM'), 0)::BIGINT,
+			COALESCE(SUM(sum_nilai_disetujui), 0)::BIGINT
+		FROM mv_d01_d02_claim_monthly
+	` + where
+
+	var in metrics.D01Input
+	if err := r.pool.QueryRow(ctx, q, args...).Scan(
+		&in.TotalSEP, &in.SubmittedSEP, &in.PendingSEP,
+		&in.TotalTarifDiajukan, &in.TotalNilaiDisetujui,
+	); err != nil {
+		return metrics.D01Input{}, err
+	}
+
+	// Query coding accuracy from mv_d05_coding_accuracy (ignores jenis_rawat)
+	auditFilter := DashboardFilter{Tahun: filter.Tahun, Bulan: filter.Bulan, SMFCode: filter.SMFCode}
+	auditWhere, auditArgs := buildClaimFilterClause(auditFilter, "tahun", "bulan")
+	auditQ := `
+		SELECT COALESCE(SUM(sampel), 0)::BIGINT, COALESCE(SUM(benar), 0)::BIGINT
+		FROM mv_d05_coding_accuracy
+	` + auditWhere
+	if err := r.pool.QueryRow(ctx, auditQ, auditArgs...).Scan(&in.AuditSampel, &in.AuditBenar); err != nil {
+		return metrics.D01Input{}, err
+	}
+
+	return in, nil
+}
+
+func (r *PostgresRepository) QueryD02Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D02RawRow, error) {
+	where, args := buildClaimFilterClause(filter, "tahun_pulang", "bulan_pulang")
+	q := `
+		SELECT tahun_pulang, bulan_pulang, status_klaim,
+		       COALESCE(SUM(total_sep), 0)::BIGINT,
+		       COALESCE(SUM(sum_tarif_inacbg), 0)::BIGINT
+		FROM mv_d01_d02_claim_monthly
+	` + where + `
+		GROUP BY tahun_pulang, bulan_pulang, status_klaim
+		ORDER BY tahun_pulang, bulan_pulang, status_klaim
+	`
+	rows, err := r.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []metrics.D02RawRow
+	for rows.Next() {
+		var row metrics.D02RawRow
+		if err := rows.Scan(&row.Tahun, &row.Bulan, &row.StatusKlaim, &row.Count, &row.Nominal); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+func (r *PostgresRepository) QueryD09Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D09GroupInput, error) {
+	where, args := buildClaimFilterClause(filter, "tahun_pulang", "bulan_pulang")
+	q := `
+		SELECT smf_code, kelompok_kasus_key,
+		       COALESCE(SUM(total_sep), 0)::BIGINT,
+		       COALESCE(SUM(sum_tarif_inacbg), 0)::BIGINT,
+		       COALESCE(SUM(sum_biaya_riil), 0)::BIGINT
+		FROM mv_d09_d11_cost_los_readmisi
+	` + where + `
+		GROUP BY smf_code, kelompok_kasus_key
+	`
+	rows, err := r.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []metrics.D09GroupInput
+	for rows.Next() {
+		var row metrics.D09GroupInput
+		if err := rows.Scan(&row.SMFCode, &row.KelompokKasus, &row.TotalSEP, &row.SumTarifINACBG, &row.SumBiayaRiil); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+func (r *PostgresRepository) QueryD11Rows(ctx context.Context, filter DashboardFilter, _ int) ([]metrics.D11SMFInput, error) {
+	riFilter := filter
+	riFilter.JenisRawat = "RI"
+	where, args := buildClaimFilterClause(riFilter, "tahun_pulang", "bulan_pulang")
+	q := `
+		SELECT smf_code,
+		       COALESCE(SUM(total_sep), 0)::BIGINT,
+		       COALESCE(SUM(sum_los_hari), 0)::BIGINT,
+		       COALESCE(SUM(count_los_panjang), 0)::BIGINT,
+		       COALESCE(SUM(count_readmisi_30d), 0)::BIGINT
+		FROM mv_d09_d11_cost_los_readmisi
+	` + where + `
+		GROUP BY smf_code
+	`
+	rows, err := r.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []metrics.D11SMFInput
+	for rows.Next() {
+		var row metrics.D11SMFInput
+		if err := rows.Scan(&row.SMFCode, &row.TotalRI, &row.SumLOSHari, &row.CountLOSPanjang, &row.CountReadmisi30); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+func (r *PostgresRepository) QueryD12Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D12SMFInput, error) {
+	riFilter := filter
+	riFilter.JenisRawat = "RI"
+	where, args := buildClaimFilterClause(riFilter, "tahun_pulang", "bulan_pulang")
+	q := `
+		SELECT smf_code,
+		       COALESCE(SUM(count_resume_24h), 0)::BIGINT,
+		       COALESCE(SUM(count_resume_eligible), 0)::BIGINT
+		FROM mv_d09_d11_cost_los_readmisi
+	` + where + `
+		GROUP BY smf_code
+	`
+	rows, err := r.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []metrics.D12SMFInput
+	for rows.Next() {
+		var row metrics.D12SMFInput
+		if err := rows.Scan(&row.SMFCode, &row.Resume24hCount, &row.EligibleCount); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}

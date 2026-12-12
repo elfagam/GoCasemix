@@ -269,11 +269,11 @@ flowchart TD
 - `frontend/src/{api/*,stores/*,views/LoginView.vue,views/admin/*,views/tabs/RingkasanTab.vue,views/tabs/BiayaPiutangTab.vue,views/tabs/DokumentasiTab.vue}`
 
 **Checklist:**
-- [ ] Implementasi Standalone Auth (Argon2id, HttpOnly Cookie JWT, Refresh Rotation, CSRF) & RBAC 7 peran + Isolasi SMF.
-- [ ] Implementasi **Worker A** (`HTTP` + `MySQL-RO` + `Mock`), **Worker B** (`AES-256-CBC + HMAC-SHA256` + `Mock`), dan **Worker C** (`AES-256 + LZ-String` + `Mock` + strip PII in-memory).
-- [ ] Implementasi *debounced* `REFRESH MATERIALIZED VIEW CONCURRENTLY` dan endpoint monitoring `/api/v1/sync/status`.
-- [ ] Implementasi API & *unit test* rumus `D01`, `D02`, `D09`, `D11`, `D12` sesuai *test vectors* `metrics_d01_d14.md`.
-- [ ] Implementasi Frontend Vue 3 + ECharts: Login, Manajemen User/RBAC, Pengaturan (`SETTING`/`LIST`/`public_holidays`), Worker Monitor, Tab Ringkasan (`D01`, `D02`), Biaya & Piutang Bagian 1 (`D09`, `D11`), Dokumentasi Bagian 1 (`D12`).
+- [x] Implementasi Standalone Auth (Argon2id, HttpOnly Cookie JWT, Refresh Rotation, CSRF) & RBAC 7 peran + Isolasi SMF.
+- [x] Implementasi **Worker A** (`HTTP` + `MySQL-RO` + `Mock`), **Worker B** (`AES-256-CBC + HMAC-SHA256` + `Mock`), dan **Worker C** (`AES-256 + LZ-String` + `Mock` + strip PII in-memory).
+- [x] Implementasi *debounced* `REFRESH MATERIALIZED VIEW CONCURRENTLY` dan endpoint monitoring `/api/v1/sync/status`.
+- [x] Implementasi API & *unit test* rumus `D01`, `D02`, `D09`, `D11`, `D12` sesuai *test vectors* `metrics_d01_d14.md`.
+- [x] Implementasi Frontend Vue 3 + ECharts: Login, Manajemen User/RBAC, Pengaturan (`SETTING`/`LIST`/`public_holidays`), Worker Monitor, Tab Ringkasan (`D01`, `D02`), Biaya & Piutang Bagian 1 (`D09`, `D11`), Dokumentasi Bagian 1 (`D12`).
 
 **Verification Gate Phase 1:**
 - `go test ./...` lulus termasuk uji kriptografi E-Klaim/V-Klaim, isolasi SMF, dan *test vectors* `D01`, `D02`, `D09`, `D11`, `D12`.

@@ -1,0 +1,127 @@
+package metrics
+
+import (
+	"fmt"
+	"math"
+)
+
+const (
+	StatusOnTarget  = "ON_TARGET"
+	StatusOffTarget = "OFF_TARGET"
+	StatusNoData    = "NO_DATA"
+
+	SeverityOK       = "OK"
+	SeverityWarning  = "WARNING"
+	SeverityCritical = "CRITICAL"
+)
+
+// Narrative represents the deterministic "Jawaban Singkat" block for each dashboard tab.
+type Narrative struct {
+	Headline string   `json:"headline"`
+	Bullets  []string `json:"bullets"`
+	Severity string   `json:"severity"` // OK | WARNING | CRITICAL
+}
+
+// Targets holds configurable KPI thresholds loaded from system_settings.
+type Targets struct {
+	PendingRatioMaxPct   float64 // default 5.0
+	CodingAccuracyMinPct float64 // default 95.0
+	Resume24hMinPct      float64 // default 90.0
+	LongLOSThresholdDays int     // default 10
+}
+
+// DefaultTargets returns the locked RSAS KPI targets from erd_postgres.md Section 3.
+func DefaultTargets() Targets {
+	return Targets{
+		PendingRatioMaxPct:   5.0,
+		CodingAccuracyMinPct: 95.0,
+		Resume24hMinPct:      90.0,
+		LongLOSThresholdDays: 10,
+	}
+}
+
+const roundHalfUpEps = 1e-9
+
+// RoundHalfUp2 rounds a floating-point ratio/average to 2 decimal places using Half-Up (half away from zero).
+func RoundHalfUp2(val float64) float64 {
+	if math.IsNaN(val) || math.IsInf(val, 0) {
+		return 0
+	}
+	scaled := math.Abs(val)*100.0 + 0.5 + roundHalfUpEps
+	rounded := math.Floor(scaled) / 100.0
+	if rounded == 0 {
+		return 0
+	}
+	if val < 0 {
+		return -rounded
+	}
+	return rounded
+}
+
+// SafeDivPct computes (num * 100) / den rounded Half-Up to 2 decimals.
+// Returns nil when den == 0 (never NaN, +Inf, or panic).
+func SafeDivPct(num, den int64) *float64 {
+	if den == 0 {
+		return nil
+	}
+	v := RoundHalfUp2((float64(num) * 100.0) / float64(den))
+	return &v
+}
+
+// SafeDivAvg computes num / den rounded Half-Up to 2 decimals.
+// Returns nil when den == 0.
+func SafeDivAvg(num, den int64) *float64 {
+	if den == 0 {
+		return nil
+	}
+	v := RoundHalfUp2(float64(num) / float64(den))
+	return &v
+}
+
+// SafeDivInt64 computes num / den rounded Half-Up to nearest int64 rupiah.
+// Returns nil when den == 0.
+func SafeDivInt64(num, den int64) *int64 {
+	if den == 0 {
+		return nil
+	}
+	q := float64(num) / float64(den)
+	var rounded int64
+	if q >= 0 {
+		rounded = int64(math.Floor(q + 0.5))
+	} else {
+		rounded = -int64(math.Floor(-q + 0.5))
+	}
+	return &rounded
+}
+
+// FormatIDR formats an int64 rupiah value in Indonesian Rp notation (e.g., Rp 10.000.000).
+func FormatIDR(amount int64) string {
+	neg := amount < 0
+	if neg {
+		amount = -amount
+	}
+	s := fmt.Sprintf("%d", amount)
+	n := len(s)
+	if n <= 3 {
+		if neg {
+			return "-Rp " + s
+		}
+		return "Rp " + s
+	}
+	var out []byte
+	rem := n % 3
+	if rem > 0 {
+		out = append(out, s[:rem]...)
+		out = append(out, '.')
+	}
+	for i := rem; i < n; i += 3 {
+		out = append(out, s[i:i+3]...)
+		if i+3 < n {
+			out = append(out, '.')
+		}
+	}
+	if neg {
+		return "-Rp " + string(out)
+	}
+	return "Rp " + string(out)
+}

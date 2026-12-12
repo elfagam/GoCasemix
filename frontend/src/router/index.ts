@@ -1,6 +1,17 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
 
 const routes: RouteRecordRaw[] = [
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('@/views/LoginView.vue'),
+    meta: {
+      title: 'Masuk',
+      layout: 'blank',
+      requiresAuth: false,
+    },
+  },
   {
     path: '/',
     redirect: '/ringkasan',
@@ -12,6 +23,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: 'Ringkasan Eksekutif',
       subtitle: 'KPI Kinerja Klaim JKN (D01), Tren Bulanan (D02) & Watchlist Dini',
+      requiresAuth: true,
     },
   },
   {
@@ -21,6 +33,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: 'Pending & Umur Klaim',
       subtitle: 'Pareto Klaim Pending & Dispute (D03) serta Aging Klaim Belum Kirim (D04)',
+      requiresAuth: true,
     },
   },
   {
@@ -30,6 +43,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: 'Koding & iDRG',
       subtitle: 'Akurasi Koding (D05), Simulasi Tarif iDRG (D06) & Severity Drop (D07)',
+      requiresAuth: true,
     },
   },
   {
@@ -39,6 +53,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: 'Query DPJP & Dokumentasi',
       subtitle: 'Respons Query DPJP ≤ 48 Jam (D08) & Kepatuhan Resume Medis ≤ 24 Jam (D12)',
+      requiresAuth: true,
     },
   },
   {
@@ -48,6 +63,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: 'Biaya & Rekonsiliasi',
       subtitle: 'Cost Gap per SMF (D09), Rekonsiliasi Piutang (D10) & ALOS/Readmisi (D11)',
+      requiresAuth: true,
     },
   },
   {
@@ -57,6 +73,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: 'Audit & SDM Koder',
       subtitle: 'Temuan Audit & Sinyal Risiko (D13) serta Produktivitas Koder (D14)',
+      requiresAuth: true,
     },
   },
   {
@@ -68,6 +85,33 @@ const routes: RouteRecordRaw[] = [
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes,
+})
+
+router.beforeEach(async (to) => {
+  const authStore = useAuthStore()
+
+  if (!authStore.initialized) {
+    await authStore.fetchSession()
+  }
+
+  const requiresAuth = to.meta.requiresAuth !== false
+
+  if (requiresAuth && !authStore.isAuthenticated) {
+    return {
+      name: 'login',
+      query: to.fullPath && to.fullPath !== '/ringkasan' ? { redirect: to.fullPath } : undefined,
+    }
+  }
+
+  if (to.name === 'login' && authStore.isAuthenticated) {
+    return { name: 'ringkasan' }
+  }
+
+  if (requiresAuth && typeof to.name === 'string' && !authStore.canAccessRoute(to.name)) {
+    return { name: 'ringkasan' }
+  }
+
+  return true
 })
 
 router.afterEach((to) => {

@@ -11,6 +11,8 @@ import (
 
 	"github.com/rsas/gocasemix/backend/internal/config"
 	"github.com/rsas/gocasemix/backend/internal/db"
+	"github.com/rsas/gocasemix/backend/internal/repository"
+	"github.com/rsas/gocasemix/backend/internal/worker"
 	"github.com/rsas/gocasemix/backend/internal/worker/eklaim"
 	"github.com/rsas/gocasemix/backend/internal/worker/simrs"
 	"github.com/rsas/gocasemix/backend/internal/worker/vklaim"
@@ -27,21 +29,30 @@ func main() {
 	}
 
 	var pgPool *db.Pool
+	var store worker.Store
 	if cfg.DatabaseURL != "" {
 		pool, err := db.NewPostgresPool(context.Background(), cfg)
 		if err != nil {
-			logger.Warn("database connection unavailable at worker startup", "error", err)
+			logger.Warn("database connection unavailable at worker startup; using in-memory store", "error", err)
+			store = repository.NewMemoryRepository()
 		} else {
 			pgPool = pool
 			defer pgPool.Close()
+			store = repository.NewPostgresRepository(pgPool)
 			logger.Info("worker connected to PostgreSQL pool")
 		}
+	} else {
+		store = repository.NewMemoryRepository()
 	}
 
-	// Phase 0: Wire pluggable provider adapters (Mock default; Live/HTTP/MySQL-RO implemented in Phase 1).
-	var simrsProvider simrs.SIMRSProvider = simrs.NewMockAdapter()
-	var eklaimProvider eklaim.EKlaimProvider = eklaim.NewMockAdapter(cfg.EnableIDRG)
-	var vklaimProvider vklaim.VKlaimProvider = vklaim.NewMockAdapter()
+	simrsProvider := simrs.NewMockAdapter()
+	eklaimProvider := eklaim.NewMockAdapter(cfg.EnableIDRG)
+	vklaimProvider := vklaim.NewMockAdapter()
+
+	engine := worker.NewEngine(store, simrsProvider, eklaimProvider, vklaimProvider, worker.EngineOptions{
+		EnableIDRG: cfg.EnableIDRG,
+		Logger:     logger,
+	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -60,46 +71,38 @@ func main() {
 	var wg sync.WaitGroup
 	wg.Add(3)
 
-	// Worker A: SIMRS Khanza Read-Only
 	go func() {
 		defer wg.Done()
-		runWorkerLoop(ctx, logger, "WORKER_A_SIMRS", cfg.SIMRSPollInterval, func(runCtx context.Context) error {
-			if err := simrsProvider.HealthCheck(runCtx); err != nil {
-				return err
-			}
-			resp, err := simrsProvider.FetchEpisodes(runCtx, simrs.FetchEpisodesRequest{Limit: 200})
+		runWorkerLoop(ctx, logger, worker.WorkerASIMRS, cfg.SIMRSPollInterval, func(runCtx context.Context) error {
+			res, err := engine.RunWorkerA(runCtx)
 			if err != nil {
 				return err
 			}
-			logger.Info("worker tick completed", "worker", "WORKER_A_SIMRS", "records_fetched", len(resp.Data))
+			logger.Info("worker sync completed", "worker", res.WorkerName, "fetched", res.RecordsFetched, "upserted", res.RecordsUpserted, "mv_refreshed", res.MVRefreshed)
 			return nil
 		})
 	}()
 
-	// Worker B: E-Klaim Kemenkes
 	go func() {
 		defer wg.Done()
-		runWorkerLoop(ctx, logger, "WORKER_B_EKLAIM", cfg.EKlaimPollInterval, func(runCtx context.Context) error {
-			if err := eklaimProvider.HealthCheck(runCtx); err != nil {
+		runWorkerLoop(ctx, logger, worker.WorkerBEKlaim, cfg.EKlaimPollInterval, func(runCtx context.Context) error {
+			res, err := engine.RunWorkerB(runCtx)
+			if err != nil {
 				return err
 			}
-			logger.Info("worker tick completed", "worker", "WORKER_B_EKLAIM", "enable_idrg", cfg.EnableIDRG)
+			logger.Info("worker sync completed", "worker", res.WorkerName, "fetched", res.RecordsFetched, "upserted", res.RecordsUpserted, "mv_refreshed", res.MVRefreshed)
 			return nil
 		})
 	}()
 
-	// Worker C: V-Klaim BPJS Kesehatan
 	go func() {
 		defer wg.Done()
-		runWorkerLoop(ctx, logger, "WORKER_C_VKLAIM", cfg.VKlaimPollInterval, func(runCtx context.Context) error {
-			if err := vklaimProvider.HealthCheck(runCtx); err != nil {
-				return err
-			}
-			records, err := vklaimProvider.FetchClaimMonitoring(runCtx, time.Now().UTC(), "RI", "TERKIRIM")
+		runWorkerLoop(ctx, logger, worker.WorkerCVKlaim, cfg.VKlaimPollInterval, func(runCtx context.Context) error {
+			res, err := engine.RunWorkerC(runCtx)
 			if err != nil {
 				return err
 			}
-			logger.Info("worker tick completed", "worker", "WORKER_C_VKLAIM", "records_fetched", len(records))
+			logger.Info("worker sync completed", "worker", res.WorkerName, "fetched", res.RecordsFetched, "upserted", res.RecordsUpserted, "mv_refreshed", res.MVRefreshed)
 			return nil
 		})
 	}()

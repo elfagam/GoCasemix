@@ -1,20 +1,25 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
-import { useRoute, RouterLink } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   Activity,
   Clock3,
   Cpu,
   FileText,
   Landmark,
+  Lock,
+  LogOut,
   Menu,
   Printer,
   RefreshCw,
   ShieldCheck,
+  UserCircle2,
   X,
 } from 'lucide-vue-next'
 import type { Component } from 'vue'
+import { formatRoleLabel, formatSmfLabel } from '@/lib/format'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import type { TabRouteName } from '@/types/casemix'
 
 interface NavItem {
@@ -71,7 +76,13 @@ const navItems: NavItem[] = [
 ]
 
 const route = useRoute()
+const router = useRouter()
 const appStore = useAppStore()
+const authStore = useAuthStore()
+
+const visibleNavItems = computed<NavItem[]>(() =>
+  navItems.filter((item) => authStore.canAccessRoute(item.name)),
+)
 
 const currentTitle = computed<string>(() => {
   return (route.meta.title as string | undefined) ?? 'Casemix Data Hub'
@@ -83,6 +94,11 @@ const currentSubtitle = computed<string>(() => {
     'Instalasi Penjaminan & Unit Casemix RSUD Prof. dr. H. Aloei Saboe'
   )
 })
+
+const userRoleLabel = computed(() => formatRoleLabel(authStore.user?.role))
+const userSmfLabel = computed(() =>
+  authStore.user?.smf_code ? formatSmfLabel(authStore.user.smf_code) : null,
+)
 
 const apiStatusBadge = computed(() => {
   if (appStore.apiState === 'online') {
@@ -117,8 +133,14 @@ function handlePrint(): void {
   window.print()
 }
 
+async function handleLogout(): Promise<void> {
+  await authStore.logout()
+  await router.replace({ name: 'login' })
+}
+
 onMounted(() => {
   void appStore.checkApiHealth()
+  void appStore.loadReferenceData()
 })
 </script>
 
@@ -163,13 +185,13 @@ onMounted(() => {
         </button>
       </div>
 
-      <!-- Navigation Links -->
+      <!-- Navigation Links (RBAC Filtered) -->
       <nav class="flex-1 space-y-1 overflow-y-auto px-3 py-4" aria-label="Navigasi Utama Casemix">
         <p class="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
           Modul Analitik (D01–D14)
         </p>
         <RouterLink
-          v-for="item in navItems"
+          v-for="item in visibleNavItems"
           :key="item.name"
           :to="item.to"
           class="group flex items-start gap-3 rounded-lg px-3 py-2.5 transition-colors"
@@ -196,6 +218,45 @@ onMounted(() => {
         </RouterLink>
       </nav>
 
+      <!-- Authenticated User Profile & Logout -->
+      <div v-if="authStore.user" class="border-t border-slate-200 bg-white px-4 py-3.5">
+        <div class="flex items-start gap-2.5">
+          <UserCircle2 class="mt-0.5 h-8 w-8 shrink-0 text-clinical-600" />
+          <div class="min-w-0 flex-1">
+            <p class="truncate text-xs font-bold text-slate-900">
+              {{ authStore.user.display_name || authStore.user.username }}
+            </p>
+            <p class="truncate font-mono text-[11px] text-slate-500">
+              @{{ authStore.user.username }}
+            </p>
+            <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <span
+                class="badge-pill border border-clinical-200 bg-clinical-50 text-[11px] text-clinical-800"
+              >
+                {{ userRoleLabel }}
+              </span>
+              <span
+                v-if="userSmfLabel"
+                class="badge-pill border border-amber-200 bg-amber-50 text-[11px] text-amber-800"
+                :title="authStore.isSmfLocked ? 'Akses data terkunci pada SMF ini' : 'SMF terdaftar'"
+              >
+                <Lock v-if="authStore.isSmfLocked" class="h-2.5 w-2.5" />
+                <span>{{ userSmfLabel }}</span>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          class="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+          @click="handleLogout()"
+        >
+          <LogOut class="h-3.5 w-3.5" />
+          <span>Keluar</span>
+        </button>
+      </div>
+
       <!-- Sidebar Footer: Zero PII & Release Info -->
       <div class="border-t border-slate-200 bg-slate-50/70 px-4 py-3">
         <div class="flex items-center justify-between text-xs text-slate-600">
@@ -205,7 +266,7 @@ onMounted(() => {
           </span>
         </div>
         <p class="mt-1 text-[11px] text-slate-500">
-          Target Go-Live Q1 2027 · Phase 0 Scaffold
+          Target Go-Live Q1 2027 · Gelombang 1 Aktif
         </p>
       </div>
     </aside>
@@ -297,7 +358,10 @@ onMounted(() => {
           </div>
           <div class="text-right text-xs text-slate-600">
             <p>Dicetak: {{ printDateFormatted }}</p>
-            <p>Mode: {{ appStore.enableIdrg ? 'iDRG Aktif' : 'INA-CBG (iDRG Fallback)' }} · Zero PII</p>
+            <p>
+              Pengguna: {{ authStore.user?.display_name ?? '—' }} ({{ userRoleLabel }}) ·
+              {{ appStore.enableIdrg ? 'iDRG Aktif' : 'INA-CBG' }} · Zero PII
+            </p>
           </div>
         </div>
       </div>

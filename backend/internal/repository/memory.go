@@ -1,0 +1,596 @@
+package repository
+
+import (
+	"context"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/rsas/gocasemix/backend/internal/auth"
+	"github.com/rsas/gocasemix/backend/internal/metrics"
+	"github.com/rsas/gocasemix/backend/internal/middleware"
+	"github.com/rsas/gocasemix/backend/internal/worker"
+	"github.com/rsas/gocasemix/backend/internal/worker/eklaim"
+	"github.com/rsas/gocasemix/backend/internal/worker/simrs"
+	"github.com/rsas/gocasemix/backend/internal/worker/vklaim"
+)
+
+type memClaim struct {
+	NoSEP                   string
+	TglPulang               time.Time
+	JenisRawat              string
+	SMFCode                 string
+	KelasRawat              string
+	KodeDPJP                string
+	BiayaRiilRS             int64
+	LOSHari                 int16
+	IsResume24Jam           *bool
+	IsReadmisi30Hari        bool
+	SIMRSUpdatedAt          time.Time
+	KodeKoder               string
+	KelompokKasus           string
+	INACBGCode              string
+	SeverityINACBG          string
+	TarifINACBG             int64
+	TglKirimKlaim           *time.Time
+	EKlaimSyncedAt          *time.Time
+	IDRGCode                *string
+	SeverityIDRG            *string
+	TarifIDRGSimulasi       *int64
+	StatusKlaim             string
+	NilaiDisetujui          int64
+	TglVerifikasiBPJS       *time.Time
+}
+
+type memCodingAudit struct {
+	Tahun   int
+	Bulan   int
+	SMFCode string
+	Sampel  int64
+	Benar   int64
+}
+
+// MemoryRepository provides a clean, thread-safe in-memory Repository fallback
+// for local development and automated testing when DATABASE_URL is not configured.
+type MemoryRepository struct {
+	mu            sync.RWMutex
+	users         map[int64]*UserRecord
+	usersByName   map[string]*UserRecord
+	refreshTokens map[string]*RefreshTokenRecord // keyed by token_hash
+	nextTokID     int64
+	settings      map[string]SystemSetting
+	claims        map[string]*memClaim
+	audits        []memCodingAudit
+	checkpoints   map[string]worker.Checkpoint
+	syncLogs      []worker.SyncLog
+	auditLogs     []middleware.AuditEntry
+	mvRefreshes   int
+}
+
+// NewMemoryRepository initializes an in-memory repository with default dev users,
+// RSAS locked settings, and realistic Zero-PII sample claims.
+func NewMemoryRepository() *MemoryRepository {
+	r := &MemoryRepository{
+		users:         make(map[int64]*UserRecord),
+		usersByName:   make(map[string]*UserRecord),
+		refreshTokens: make(map[string]*RefreshTokenRecord),
+		nextTokID:     1,
+		settings:      make(map[string]SystemSetting),
+		claims:        make(map[string]*memClaim),
+		checkpoints:   make(map[string]worker.Checkpoint),
+	}
+	r.seedDefaults()
+	return r
+}
+
+func (r *MemoryRepository) seedDefaults() {
+	now := time.Now().UTC()
+	// Pre-hash a standard local dev password once so startup stays fast.
+	devHash, _ := auth.HashPassword("CasemixRSAS2027!")
+	smfPD := "PENYAKIT_DALAM"
+	smfBedah := "BEDAH"
+
+	seedUsers := []UserRecord{
+		{ID: 1, Username: "admin_it", FullName: "Administrator IT RSAS", PasswordHash: devHash, RoleCode: auth.RoleAdminIT, IsActive: true},
+		{ID: 2, Username: "direksi", FullName: "Direktur Utama RSAS", PasswordHash: devHash, RoleCode: auth.RoleDireksi, IsActive: true},
+		{ID: 3, Username: "kepala_penjaminan", FullName: "Kepala Instalasi Penjaminan", PasswordHash: devHash, RoleCode: auth.RoleKepalaPenjaminan, IsActive: true},
+		{ID: 4, Username: "ketua_pd", FullName: "Ketua SMF Penyakit Dalam", PasswordHash: devHash, RoleCode: auth.RoleKetuaSMF, SMFCode: &smfPD, IsActive: true},
+		{ID: 5, Username: "ketua_bedah", FullName: "Ketua SMF Bedah", PasswordHash: devHash, RoleCode: auth.RoleKetuaSMF, SMFCode: &smfBedah, IsActive: true},
+		{ID: 6, Username: "koder_01", FullName: "Koder Casemix 01", PasswordHash: devHash, RoleCode: auth.RoleKoder, IsActive: true},
+		{ID: 7, Username: "keuangan", FullName: "Staf Keuangan RSAS", PasswordHash: devHash, RoleCode: auth.RoleKeuangan, IsActive: true},
+		{ID: 8, Username: "spi", FullName: "Satuan Pemeriksaan Internal", PasswordHash: devHash, RoleCode: auth.RoleSPI, IsActive: true},
+	}
+	for i := range seedUsers {
+		u := seedUsers[i]
+		r.users[u.ID] = &u
+		r.usersByName[u.Username] = &u
+	}
+
+	defaultSettings := []SystemSetting{
+		{Key: "target_pending_ratio_max_pct", Value: "5.0", ValueType: "NUMERIC", Category: "TARGET", Description: "Target rasio pending maksimal <= 5%", UpdatedAt: now},
+		{Key: "target_coding_accuracy_min_pct", Value: "95.0", ValueType: "NUMERIC", Category: "TARGET", Description: "Target akurasi koding >= 95% (D05)", UpdatedAt: now},
+		{Key: "target_resume_24h_min_pct", Value: "90.0", ValueType: "NUMERIC", Category: "TARGET", Description: "Target resume medis RI <= 24 jam >= 90% (D12)", UpdatedAt: now},
+		{Key: "long_los_threshold_days", Value: "10", ValueType: "INT", Category: "TARGET", Description: "Ambang LOS panjang rawat inap (D11)", UpdatedAt: now},
+		{Key: "d04_green_max_days", Value: "30", ValueType: "INT", Category: "D04_AGING", Description: "Hijau: 0-30 hari kalender", UpdatedAt: now},
+		{Key: "d04_yellow_max_days", Value: "60", ValueType: "INT", Category: "D04_AGING", Description: "Kuning: 31-60 hari kalender", UpdatedAt: now},
+		{Key: "d04_orange_max_days", Value: "120", ValueType: "INT", Category: "D04_AGING", Description: "Oranye: 61-120 hari kalender", UpdatedAt: now},
+		{Key: "d04_red_max_days", Value: "180", ValueType: "INT", Category: "D04_AGING", Description: "Merah: 121-180 hari kalender", UpdatedAt: now},
+		{Key: "enable_idrg", Value: "false", ValueType: "BOOL", Category: "FEATURE_FLAG", Description: "Override runtime feature flag iDRG", UpdatedAt: now},
+	}
+	for _, s := range defaultSettings {
+		r.settings[s.Key] = s
+	}
+
+	for _, wn := range []string{worker.WorkerASIMRS, worker.WorkerBEKlaim, worker.WorkerCVKlaim} {
+		r.checkpoints[wn] = worker.Checkpoint{WorkerName: wn, LastStatus: "IDLE"}
+	}
+
+	// Seed Zero-PII sample claims for current year so local Wave 1 dashboards render immediately.
+	y := now.Year()
+	tTrue, tFalse := true, false
+	sent := time.Date(y, 1, 15, 0, 0, 0, 0, time.UTC)
+	sampleClaims := []*memClaim{
+		{
+			NoSEP: "1801R0010127V000001", TglPulang: time.Date(y, 1, 10, 0, 0, 0, 0, time.UTC),
+			JenisRawat: "RI", SMFCode: "PENYAKIT_DALAM", KelasRawat: "KELAS_2", KodeDPJP: "DPJP-PD-01",
+			BiayaRiilRS: 7200000, LOSHari: 5, IsResume24Jam: &tTrue, IsReadmisi30Hari: false,
+			KelompokKasus: "Infeksi & Penyakit Dalam", TarifINACBG: 8500000, TglKirimKlaim: &sent,
+			StatusKlaim: "LAYAK", NilaiDisetujui: 8500000, SIMRSUpdatedAt: now,
+		},
+		{
+			NoSEP: "1801R0010127V000002", TglPulang: time.Date(y, 1, 12, 0, 0, 0, 0, time.UTC),
+			JenisRawat: "RI", SMFCode: "BEDAH", KelasRawat: "KELAS_1", KodeDPJP: "DPJP-BD-01",
+			BiayaRiilRS: 15000000, LOSHari: 12, IsResume24Jam: &tFalse, IsReadmisi30Hari: true,
+			KelompokKasus: "Prosedur Bedah Mayor", TarifINACBG: 12000000, TglKirimKlaim: &sent,
+			StatusKlaim: "PENDING", NilaiDisetujui: 0, SIMRSUpdatedAt: now,
+		},
+		{
+			NoSEP: "1801R0010127V000003", TglPulang: time.Date(y, 2, 5, 0, 0, 0, 0, time.UTC),
+			JenisRawat: "RI", SMFCode: "ANAK", KelasRawat: "KELAS_3", KodeDPJP: "DPJP-AN-01",
+			BiayaRiilRS: 4100000, LOSHari: 4, IsResume24Jam: &tTrue, IsReadmisi30Hari: false,
+			KelompokKasus: "Pediatri Infeksi", TarifINACBG: 4800000, TglKirimKlaim: &sent,
+			StatusKlaim: "LAYAK", NilaiDisetujui: 4800000, SIMRSUpdatedAt: now,
+		},
+	}
+	for _, c := range sampleClaims {
+		r.claims[c.NoSEP] = c
+	}
+
+	r.audits = []memCodingAudit{
+		{Tahun: y, Bulan: 1, SMFCode: "PENYAKIT_DALAM", Sampel: 20, Benar: 19},
+		{Tahun: y, Bulan: 1, SMFCode: "BEDAH", Sampel: 20, Benar: 19},
+	}
+}
+
+func (r *MemoryRepository) GetUserByUsername(_ context.Context, username string) (*UserRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	u, ok := r.usersByName[username]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *u
+	return &cp, nil
+}
+
+func (r *MemoryRepository) GetUserByID(_ context.Context, id int64) (*UserRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	u, ok := r.users[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *u
+	return &cp, nil
+}
+
+func (r *MemoryRepository) UpdateUserLastLogin(_ context.Context, userID int64, ts time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if u, ok := r.users[userID]; ok {
+		u.LastLoginAt = &ts
+	}
+	return nil
+}
+
+func (r *MemoryRepository) CreateRefreshToken(_ context.Context, tok RefreshTokenRecord) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tok.ID = r.nextTokID
+	r.nextTokID++
+	cp := tok
+	r.refreshTokens[tok.TokenHash] = &cp
+	return tok.ID, nil
+}
+
+func (r *MemoryRepository) GetRefreshTokenByHash(_ context.Context, tokenHash string) (*RefreshTokenRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	rec, ok := r.refreshTokens[tokenHash]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *rec
+	return &cp, nil
+}
+
+func (r *MemoryRepository) RotateRefreshToken(_ context.Context, oldID int64, newTok RefreshTokenRecord) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	newTok.ID = r.nextTokID
+	r.nextTokID++
+	cp := newTok
+	r.refreshTokens[newTok.TokenHash] = &cp
+
+	now := time.Now().UTC()
+	for _, rec := range r.refreshTokens {
+		if rec.ID == oldID {
+			rec.RevokedAt = &now
+			rec.ReplacedByID = &newTok.ID
+			break
+		}
+	}
+	return newTok.ID, nil
+}
+
+func (r *MemoryRepository) RevokeRefreshTokenByHash(_ context.Context, tokenHash string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if rec, ok := r.refreshTokens[tokenHash]; ok && rec.RevokedAt == nil {
+		now := time.Now().UTC()
+		rec.RevokedAt = &now
+	}
+	return nil
+}
+
+func (r *MemoryRepository) RevokeRefreshTokenFamily(_ context.Context, familyID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().UTC()
+	for _, rec := range r.refreshTokens {
+		if rec.TokenFamilyID == familyID && rec.RevokedAt == nil {
+			rec.RevokedAt = &now
+		}
+	}
+	return nil
+}
+
+func (r *MemoryRepository) InsertAuditLog(_ context.Context, entry middleware.AuditEntry) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.auditLogs = append(r.auditLogs, entry)
+	return nil
+}
+
+// AuditLogsCount returns the number of recorded immutable audit entries (for tests).
+func (r *MemoryRepository) AuditLogsCount() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.auditLogs)
+}
+
+// MVRefreshCount returns the number of MV refreshes invoked (for tests).
+func (r *MemoryRepository) MVRefreshCount() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.mvRefreshes
+}
+
+func (r *MemoryRepository) UpsertClaimFromSIMRS(_ context.Context, ep simrs.SIMRSEpisode) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.claims[ep.NoSEP]
+	if !ok {
+		c = &memClaim{NoSEP: ep.NoSEP, StatusKlaim: "BELUM_KIRIM"}
+		r.claims[ep.NoSEP] = c
+	}
+	c.TglPulang = ep.TglPulang
+	c.JenisRawat = ep.JenisRawat
+	c.SMFCode = ep.SMFCode
+	c.KelasRawat = ep.KelasRawat
+	c.KodeDPJP = ep.KodeDPJP
+	c.BiayaRiilRS = ep.BiayaRiilRS
+	c.LOSHari = ep.LOSHari
+	c.IsResume24Jam = ep.IsResume24Jam
+	c.IsReadmisi30Hari = ep.IsReadmisi30Hari
+	c.SIMRSUpdatedAt = ep.SIMRSUpdatedAt
+	return nil
+}
+
+func (r *MemoryRepository) ListPendingEKlaimSEPs(_ context.Context, limit int) ([]string, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []string
+	for sep, c := range r.claims {
+		if c.EKlaimSyncedAt == nil || c.SIMRSUpdatedAt.After(*c.EKlaimSyncedAt) {
+			out = append(out, sep)
+		}
+	}
+	sort.Strings(out)
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (r *MemoryRepository) UpdateClaimFromEKlaim(_ context.Context, res eklaim.EKlaimGroupingResult, enableIDRG bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.claims[res.NoSEP]
+	if !ok {
+		return nil
+	}
+	c.KodeKoder = res.KodeKoder
+	c.KelompokKasus = res.KelompokKasus
+	c.INACBGCode = res.INACBGCode
+	c.SeverityINACBG = res.SeverityINACBG
+	c.TarifINACBG = res.TarifINACBG
+	c.TglKirimKlaim = res.TglKirimKlaim
+	if enableIDRG {
+		c.IDRGCode = res.IDRGCode
+		c.SeverityIDRG = res.SeverityIDRG
+		c.TarifIDRGSimulasi = res.TarifIDRGSimulasi
+	}
+	if res.TglKirimKlaim != nil && c.StatusKlaim == "BELUM_KIRIM" {
+		c.StatusKlaim = "TERKIRIM"
+	}
+	now := time.Now().UTC()
+	c.EKlaimSyncedAt = &now
+	return nil
+}
+
+func (r *MemoryRepository) UpdateClaimFromVKlaim(_ context.Context, rec vklaim.VKlaimRecord) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.claims[rec.NoSEP]
+	if !ok {
+		return nil
+	}
+	c.StatusKlaim = rec.StatusKlaim
+	c.NilaiDisetujui = rec.NilaiDisetujui
+	c.TglVerifikasiBPJS = rec.TglVerifikasiBPJS
+	return nil
+}
+
+func (r *MemoryRepository) GetCheckpoint(_ context.Context, workerName string) (worker.Checkpoint, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if cp, ok := r.checkpoints[workerName]; ok {
+		return cp, nil
+	}
+	return worker.Checkpoint{WorkerName: workerName, LastStatus: "IDLE"}, nil
+}
+
+func (r *MemoryRepository) SaveCheckpoint(_ context.Context, cp worker.Checkpoint) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.checkpoints[cp.WorkerName] = cp
+	return nil
+}
+
+func (r *MemoryRepository) CreateSyncLog(_ context.Context, l worker.SyncLog) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	l.ID = int64(len(r.syncLogs) + 1)
+	r.syncLogs = append(r.syncLogs, l)
+	return l.ID, nil
+}
+
+func (r *MemoryRepository) FinishSyncLog(_ context.Context, l worker.SyncLog) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.syncLogs {
+		if r.syncLogs[i].ID == l.ID {
+			r.syncLogs[i] = l
+			return nil
+		}
+	}
+	return nil
+}
+
+func (r *MemoryRepository) ListSyncCheckpoints(_ context.Context) ([]worker.Checkpoint, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]worker.Checkpoint, 0, len(r.checkpoints))
+	for _, cp := range r.checkpoints {
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].WorkerName < out[j].WorkerName })
+	return out, nil
+}
+
+func (r *MemoryRepository) ListRecentSyncLogs(_ context.Context, limit int) ([]worker.SyncLog, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if limit <= 0 {
+		limit = 20
+	}
+	n := len(r.syncLogs)
+	out := make([]worker.SyncLog, 0, limit)
+	for i := n - 1; i >= 0 && len(out) < limit; i-- {
+		out = append(out, r.syncLogs[i])
+	}
+	return out, nil
+}
+
+func (r *MemoryRepository) RefreshMaterializedViews(_ context.Context, _ []string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.mvRefreshes++
+	return nil
+}
+
+func (r *MemoryRepository) ListSettings(_ context.Context) ([]SystemSetting, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]SystemSetting, 0, len(r.settings))
+	for _, s := range r.settings {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out, nil
+}
+
+func (r *MemoryRepository) UpsertSettings(_ context.Context, updates map[string]string, _ *int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().UTC()
+	for k, v := range updates {
+		if s, ok := r.settings[k]; ok {
+			s.Value = v
+			s.UpdatedAt = now
+			r.settings[k] = s
+		}
+	}
+	return nil
+}
+
+func matchesClaimFilter(c *memClaim, f DashboardFilter) bool {
+	if f.Tahun > 0 && c.TglPulang.Year() != f.Tahun {
+		return false
+	}
+	if f.Bulan != nil && int(c.TglPulang.Month()) != *f.Bulan {
+		return false
+	}
+	if f.JenisRawat != "" && c.JenisRawat != f.JenisRawat {
+		return false
+	}
+	if f.SMFCode != "" && c.SMFCode != f.SMFCode {
+		return false
+	}
+	return true
+}
+
+func (r *MemoryRepository) QueryD01Input(_ context.Context, filter DashboardFilter) (metrics.D01Input, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var in metrics.D01Input
+	for _, c := range r.claims {
+		if !matchesClaimFilter(c, filter) {
+			continue
+		}
+		in.TotalSEP++
+		if c.StatusKlaim != "BELUM_KIRIM" {
+			in.SubmittedSEP++
+			in.TotalTarifDiajukan += c.TarifINACBG
+		}
+		if c.StatusKlaim == "PENDING" {
+			in.PendingSEP++
+		}
+		in.TotalNilaiDisetujui += c.NilaiDisetujui
+	}
+	for _, a := range r.audits {
+		if filter.Tahun > 0 && a.Tahun != filter.Tahun {
+			continue
+		}
+		if filter.Bulan != nil && a.Bulan != *filter.Bulan {
+			continue
+		}
+		if filter.SMFCode != "" && a.SMFCode != filter.SMFCode {
+			continue
+		}
+		in.AuditSampel += a.Sampel
+		in.AuditBenar += a.Benar
+	}
+	return in, nil
+}
+
+func (r *MemoryRepository) QueryD02Rows(_ context.Context, filter DashboardFilter) ([]metrics.D02RawRow, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []metrics.D02RawRow
+	for _, c := range r.claims {
+		if !matchesClaimFilter(c, filter) {
+			continue
+		}
+		out = append(out, metrics.D02RawRow{
+			Tahun:       c.TglPulang.Year(),
+			Bulan:       int(c.TglPulang.Month()),
+			StatusKlaim: c.StatusKlaim,
+			Count:       1,
+			Nominal:     c.TarifINACBG,
+		})
+	}
+	return out, nil
+}
+
+func (r *MemoryRepository) QueryD09Rows(_ context.Context, filter DashboardFilter) ([]metrics.D09GroupInput, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []metrics.D09GroupInput
+	for _, c := range r.claims {
+		if !matchesClaimFilter(c, filter) {
+			continue
+		}
+		kk := c.KelompokKasus
+		if kk == "" {
+			kk = "LAINNYA"
+		}
+		out = append(out, metrics.D09GroupInput{
+			SMFCode:        c.SMFCode,
+			KelompokKasus:  kk,
+			TotalSEP:       1,
+			SumTarifINACBG: c.TarifINACBG,
+			SumBiayaRiil:   c.BiayaRiilRS,
+		})
+	}
+	return out, nil
+}
+
+func (r *MemoryRepository) QueryD11Rows(_ context.Context, filter DashboardFilter, longLOSThreshold int) ([]metrics.D11SMFInput, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	riFilter := filter
+	riFilter.JenisRawat = "RI"
+	bySMF := make(map[string]*metrics.D11SMFInput)
+	for _, c := range r.claims {
+		if !matchesClaimFilter(c, riFilter) {
+			continue
+		}
+		agg, ok := bySMF[c.SMFCode]
+		if !ok {
+			agg = &metrics.D11SMFInput{SMFCode: c.SMFCode}
+			bySMF[c.SMFCode] = agg
+		}
+		agg.TotalRI++
+		agg.SumLOSHari += int64(c.LOSHari)
+		if int(c.LOSHari) > longLOSThreshold {
+			agg.CountLOSPanjang++
+		}
+		if c.IsReadmisi30Hari {
+			agg.CountReadmisi30++
+		}
+	}
+	out := make([]metrics.D11SMFInput, 0, len(bySMF))
+	for _, v := range bySMF {
+		out = append(out, *v)
+	}
+	return out, nil
+}
+
+func (r *MemoryRepository) QueryD12Rows(_ context.Context, filter DashboardFilter) ([]metrics.D12SMFInput, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	riFilter := filter
+	riFilter.JenisRawat = "RI"
+	bySMF := make(map[string]*metrics.D12SMFInput)
+	for _, c := range r.claims {
+		if !matchesClaimFilter(c, riFilter) || c.IsResume24Jam == nil {
+			continue
+		}
+		agg, ok := bySMF[c.SMFCode]
+		if !ok {
+			agg = &metrics.D12SMFInput{SMFCode: c.SMFCode}
+			bySMF[c.SMFCode] = agg
+		}
+		agg.EligibleCount++
+		if *c.IsResume24Jam {
+			agg.Resume24hCount++
+		}
+	}
+	out := make([]metrics.D12SMFInput, 0, len(bySMF))
+	for _, v := range bySMF {
+		out = append(out, *v)
+	}
+	return out, nil
+}
