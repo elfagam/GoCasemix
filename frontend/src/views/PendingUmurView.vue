@@ -1,24 +1,47 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import type { EChartsCoreOption } from 'echarts'
-import { AlertCircle, CheckCircle2, Plus, RefreshCw, X } from 'lucide-vue-next'
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  Download,
+  FileSpreadsheet,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Upload,
+  X,
+} from 'lucide-vue-next'
 import BaseChart from '@/components/BaseChart.vue'
 import D04ClaimDetails from '@/components/D04ClaimDetails.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import KpiCard from '@/components/KpiCard.vue'
 import NarrativeCard from '@/components/NarrativeCard.vue'
+import XlsxImportModal from '@/components/XlsxImportModal.vue'
 import {
   ApiError,
   createDispute,
   createPending,
+  downloadPendingsTemplateXlsx,
+  exportPendingsXlsx,
+  fetchMasterLists,
   fetchPendingAging,
+  fetchD04Snapshot,
+  importPendingsXlsx,
+  saveD04Snapshot,
+  savePublicHoliday,
   listDisputes,
   listPendings,
+  searchPendingClaims,
   updateDispute,
   updatePending,
 } from '@/lib/api'
 import {
   formatInteger,
+  formatWitaDateTime,
+  SHORT_MONTH_LABELS,
+  witaInputDateTime,
   formatRupiah,
   formatRupiahCompact,
   formatSmfLabel,
@@ -29,15 +52,24 @@ import type {
   AgingBucket,
   ClaimDispute,
   ClaimPending,
+  D03RegistrationCoverage,
   D03Result,
   D04BucketMetric,
   D04Result,
+  D04Snapshot,
+  PendingCalendar,
   DisputeStatus,
   DisputeTingkat,
   NarrativePayload,
+  MasterListItem,
+  PendingClaimOption,
   PendingHasil,
+  PendingJenis,
   PendingKategori,
+  PendingSumberPenyebab,
+  PendingTitikPencegahan,
   RoleCode,
+  XlsxImportResult,
 } from '@/types/casemix'
 
 const appStore = useAppStore()
@@ -49,16 +81,83 @@ const MUTATE_ROLES: ReadonlySet<RoleCode> = new Set([
   'KODER',
 ])
 
+const EXPORT_XLSX_ROLES: ReadonlySet<RoleCode> = new Set([
+  'DIREKSI',
+  'KEPALA_PENJAMINAN',
+  'VERIFIKATOR',
+  'KODER',
+])
+
 const canMutate = computed<boolean>(() =>
   authStore.role ? MUTATE_ROLES.has(authStore.role) : false,
 )
+
+const canExportXlsx = computed<boolean>(() =>
+  authStore.role ? EXPORT_XLSX_ROLES.has(authStore.role) : false,
+)
+
+const DEFAULT_JENIS_PENDING_OPTIONS: MasterListItem[] = [
+  { code: 'KEKURANGAN_DOKUMEN', label: 'Kekurangan Dokumen / Berkas' },
+  { code: 'DIAGNOSIS', label: 'Ketidaksesuaian Diagnosis (DU/DS)' },
+  { code: 'PROSEDUR', label: 'Ketidaksesuaian Prosedur / Tindakan' },
+  { code: 'ADMINISTRASI', label: 'Administrasi / SEP / Eligibilitas' },
+  { code: 'BEDA_TAFSIR', label: 'Beda Tafsir Klinis / Aturan Koding' },
+]
+
+const DEFAULT_SUMBER_PENYEBAB_OPTIONS: MasterListItem[] = [
+  { code: 'INTERNAL', label: 'Internal Rumah Sakit' },
+  { code: 'EKSTERNAL', label: 'Eksternal (BPJS / Regulasi / Pasien)' },
+]
+
+const DEFAULT_TITIK_PENCEGAHAN_OPTIONS: MasterListItem[] = [
+  { code: 'CEK_KELENGKAPAN_BERKAS', label: 'Cek Kelengkapan Berkas Pre-Koding' },
+  { code: 'PEMILIHAN_DIAGNOSIS', label: 'Pemilihan Diagnosis Utama & Sekunder' },
+  { code: 'QUERY_DPJP', label: 'Klarifikasi / Query DPJP Netral' },
+  { code: 'KESEPAKATAN_TIM', label: 'Kesepakatan Tim Casemix & Komite Medik' },
+  { code: 'INPUT_SISTEM', label: 'Ketelitian Input Sistem / E-Klaim' },
+  { code: 'LAINNYA', label: 'Titik Pencegahan Lainnya' },
+]
+
+const jenisPendingOptions = ref<MasterListItem[]>([...DEFAULT_JENIS_PENDING_OPTIONS])
+const sumberPenyebabOptions = ref<MasterListItem[]>([...DEFAULT_SUMBER_PENYEBAB_OPTIONS])
+const titikPencegahanOptions = ref<MasterListItem[]>([...DEFAULT_TITIK_PENCEGAHAN_OPTIONS])
+
+// Excel Import/Export state
+const showImportModal = ref(false)
+const downloadingTemplate = ref(false)
+const exportingXlsx = ref(false)
 
 const loading = ref(false)
 const crudLoading = ref(false)
 const errorMessage = ref<string | null>(null)
 const feedbackMessage = ref<string | null>(null)
 const d03 = ref<D03Result | null>(null)
-const d04 = ref<D04Result | null>(null)
+const registrationCoverage = ref<D03RegistrationCoverage | null>(null)
+const liveD04 = ref<D04Result | null>(null)
+const d04Snapshot = ref<D04Snapshot | null>(null)
+const showSnapshot = ref(false)
+const snapshotError = ref<string | null>(null)
+const savingSnapshot = ref(false)
+const pendingCalendar = ref<PendingCalendar | null>(null)
+const holidayForm = reactive({ date: '', description: '' })
+const savingHoliday = ref(false)
+const holidayFeedback = ref<{ text: string; error: boolean } | null>(null)
+const d04 = computed(() => showSnapshot.value ? d04Snapshot.value?.d04 ?? null : liveD04.value)
+const d04RiskDays = computed(() => d04.value?.risk_after_days ?? 60)
+const filterPeriod = computed(() => {
+  const { tahun, bulan } = appStore.filters
+  return `${bulan ? SHORT_MONTH_LABELS[bulan - 1] : 'Jan–Des'} ${tahun}`
+})
+const snapshotScope = computed(() => {
+  const { tahun, bulan, jenis_rawat, smf_code } = appStore.filters
+  return JSON.stringify([tahun, bulan, jenis_rawat, smf_code])
+})
+const periodClosed = computed(() => {
+  const selected = appStore.filters.bulan
+  if (!selected) return false
+  const today = todayIso()
+  return `${appStore.filters.tahun}-${String(selected).padStart(2, '0')}` < today.slice(0, 7)
+})
 const apiNarrative = ref<NarrativePayload | null>(null)
 const detailRefreshVersion = ref(0)
 let analyticsRequest: AbortController | undefined
@@ -76,23 +175,57 @@ const submitting = ref(false)
 const formError = ref<string | null>(null)
 
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10)
+  return witaInputDateTime().slice(0, 10)
 }
 
 const pendingForm = reactive({
-  no_sep: '',
-  tgl_umpan_balik: todayIso(),
-  kategori: 'ADMINISTRASI' as PendingKategori,
+  tgl_umpan_balik: '',
+  kategori: '' as PendingKategori | '',
+  jenis_pending: '' as PendingJenis | '',
+  sumber_penyebab: '' as PendingSumberPenyebab | '',
+  titik_pencegahan: '' as PendingTitikPencegahan | '',
   penyebab: '',
   unit_asal: '',
-  nilai_klaim: 0,
+  nilai_klaim: '' as number | '',
   pic_name: '',
+  pelajaran_untuk_tim: '',
   catatan: '',
+})
+
+const sepQuery = ref('')
+const sepSearchInput = ref<HTMLInputElement | null>(null)
+const feedbackDateInput = ref<HTMLInputElement | null>(null)
+const pendingClaims = ref<PendingClaimOption[]>([])
+const selectedClaim = ref<PendingClaimOption | null>(null)
+const searchingClaims = ref(false)
+const claimSearchError = ref('')
+const unitOptions = ref<MasterListItem[]>([])
+const unitOptionsError = ref('')
+let claimSearchRequest: AbortController | undefined
+
+const suggestedUnit = computed(() => {
+  const claim = selectedClaim.value
+  if (!claim) return undefined
+  return unitOptions.value.find((unit) => unit.code === claim.smf_code) ??
+    unitOptions.value.find((unit) => unit.code === (claim.jenis_rawat === 'RI' ? 'RAWAT_INAP' : 'RAWAT_JALAN'))
+})
+
+const pendingNominalSummary = computed(() => {
+  const summary = d03.value
+  if (!summary?.total_pending_count) return null
+  const missing = summary.pending_without_nominal_count ?? 0
+  if (!missing) return formatRupiah(summary.total_pending_nominal)
+  if (missing === summary.total_pending_count) return 'Nominal belum tersedia'
+  return `${formatRupiah(summary.total_pending_nominal)} · ${formatInteger(missing)} tanpa nominal`
 })
 
 const pendingUpdateForm = reactive({
   hasil: 'LAYAK_PENUH' as PendingHasil,
   tgl_selesai: todayIso(),
+  jenis_pending: '' as PendingJenis | '',
+  sumber_penyebab: '' as PendingSumberPenyebab | '',
+  titik_pencegahan: '' as PendingTitikPencegahan | '',
+  pelajaran_untuk_tim: '',
   catatan: '',
 })
 
@@ -150,14 +283,33 @@ async function loadAnalytics(): Promise<void> {
   const request = new AbortController()
   analyticsRequest = request
   loading.value = true
-  d04.value = null
+  liveD04.value = null
+  d03.value = null
+  registrationCoverage.value = null
+  apiNarrative.value = null
+  pendingCalendar.value = null
+  showSnapshot.value = false
+  d04Snapshot.value = null
+  snapshotError.value = null
   errorMessage.value = null
   try {
-    const bundle = await fetchPendingAging(appStore.filters, request.signal)
+    const filters = { ...appStore.filters }
+    const [result, archive] = await Promise.allSettled([
+      fetchPendingAging(filters, request.signal),
+      filters.bulan ? fetchD04Snapshot(filters, request.signal) : Promise.resolve(null),
+    ])
     if (request.signal.aborted) return
-    d03.value = bundle.d03
-    d04.value = bundle.d04
-    apiNarrative.value = bundle.narrative
+    if (archive.status === 'fulfilled') {
+      d04Snapshot.value = archive.value
+    } else {
+      snapshotError.value = 'Snapshot D04 tidak dapat dimuat.'
+    }
+    if (result.status === 'rejected') throw result.reason
+    d03.value = result.value.d03
+    registrationCoverage.value = result.value.d03_registration_coverage
+    liveD04.value = result.value.d04
+    pendingCalendar.value = result.value.pending_calendar
+    apiNarrative.value = result.value.narrative
   } catch (err) {
     if (request.signal.aborted) return
     if (err instanceof ApiError) {
@@ -167,6 +319,42 @@ async function loadAnalytics(): Promise<void> {
     }
   } finally {
     if (!request.signal.aborted) loading.value = false
+  }
+}
+
+async function captureSnapshot(): Promise<void> {
+  const scope = snapshotScope.value
+  savingSnapshot.value = true
+  snapshotError.value = null
+  try {
+    const snapshot = await saveD04Snapshot({ ...appStore.filters })
+    if (scope !== snapshotScope.value) return
+    d04Snapshot.value = snapshot
+    showSnapshot.value = true
+  } catch (err) {
+    if (scope !== snapshotScope.value) return
+    snapshotError.value = err instanceof ApiError ? err.message : 'Gagal menyimpan snapshot D04.'
+  } finally {
+    savingSnapshot.value = false
+  }
+}
+
+async function submitHoliday(): Promise<void> {
+  savingHoliday.value = true
+  holidayFeedback.value = null
+  try {
+    await savePublicHoliday(holidayForm.date, holidayForm.description.trim())
+    holidayFeedback.value = { text: `Hari libur ${holidayForm.date} tersimpan.`, error: false }
+    holidayForm.date = ''
+    holidayForm.description = ''
+    await loadAnalytics()
+  } catch (err) {
+    holidayFeedback.value = {
+      text: err instanceof ApiError ? err.message : 'Gagal menyimpan hari libur.',
+      error: true,
+    }
+  } finally {
+    savingHoliday.value = false
   }
 }
 
@@ -216,8 +404,12 @@ watch(
 
 onMounted(() => {
   void loadAll()
+  void loadToolkitMasterLists()
 })
-onUnmounted(() => analyticsRequest?.abort())
+onUnmounted(() => {
+  analyticsRequest?.abort()
+  claimSearchRequest?.abort()
+})
 
 const normalizedBuckets = computed<D04BucketMetric[]>(() => {
   const byKey = new Map<AgingBucket, D04BucketMetric>()
@@ -239,7 +431,7 @@ const normalizedBuckets = computed<D04BucketMetric[]>(() => {
 })
 
 const effectiveNarrative = computed<NarrativePayload | null>(() => {
-  if (apiNarrative.value) return apiNarrative.value
+  if (apiNarrative.value && !showSnapshot.value) return apiNarrative.value
   if (!d03.value && !d04.value) return null
   const overdue = d03.value?.overdue_pending_count ?? 0
   const over60 = d04.value?.over_60d_count ?? 0
@@ -247,7 +439,7 @@ const effectiveNarrative = computed<NarrativePayload | null>(() => {
   const severity = overdue > 0 || over60 > 0 ? 'CRITICAL' : (d03.value?.open_pending_count ?? 0) > 0 ? 'WARNING' : 'OK'
   const bullets: string[] = [
     `Pending terbuka: ${formatInteger(d03.value?.open_pending_count ?? 0)} kasus, dengan ${formatInteger(overdue)} kasus melewati tenggat internal.`,
-    `SEP dengan tanggal kirim kosong dan umur > 60 hari: ${formatInteger(over60)} berkas (${formatRupiah(d04.value?.over_60d_nominal ?? 0)}).`,
+    `SEP dengan tanggal kirim kosong dan umur > ${d04RiskDays.value} hari: ${formatInteger(over60)} berkas (${formatRupiah(d04.value?.over_60d_nominal ?? 0)}).`,
   ]
   if (topCause) {
     bullets.push(
@@ -256,7 +448,7 @@ const effectiveNarrative = computed<NarrativePayload | null>(() => {
   }
   return {
     severity,
-    headline: `Tercatat ${formatInteger(d03.value?.total_pending_count ?? 0)} klaim pending (${formatRupiah(d03.value?.total_pending_nominal ?? 0)}) dan ${formatInteger(d04.value?.total_unsent_count ?? 0)} SEP dengan tanggal kirim kosong.`,
+    headline: `Tercatat ${formatInteger(d03.value?.total_pending_count ?? 0)} klaim pending${pendingNominalSummary.value ? ` (${pendingNominalSummary.value})` : ''} dan ${formatInteger(d04.value?.total_unsent_count ?? 0)} SEP dengan tanggal kirim kosong.`,
     bullets,
   }
 })
@@ -366,6 +558,232 @@ const d03TopCausesChartOption = computed<EChartsCoreOption | null>(() => {
   }
 })
 
+/** D03 Chart 3: Distribusi Titik Pencegahan Hulu & Rasio Internal vs Eksternal */
+async function loadToolkitMasterLists(): Promise<void> {
+  const [jenisRes, sumberRes, titikRes] = await Promise.allSettled([
+    fetchMasterLists('JENIS_PENDING'),
+    fetchMasterLists('SUMBER_PENYEBAB'),
+    fetchMasterLists('TITIK_PENCEGAHAN'),
+  ])
+  if (jenisRes.status === 'fulfilled' && jenisRes.value.length > 0) {
+    jenisPendingOptions.value = jenisRes.value
+  }
+  if (sumberRes.status === 'fulfilled' && sumberRes.value.length > 0) {
+    sumberPenyebabOptions.value = sumberRes.value
+  }
+  if (titikRes.status === 'fulfilled' && titikRes.value.length > 0) {
+    titikPencegahanOptions.value = titikRes.value
+  }
+}
+
+function formatJenisPendingLabel(code: string | null | undefined): string {
+  if (!code) return '—'
+  const match = jenisPendingOptions.value.find((item) => item.code === code)
+  return match ? match.label : code.replace(/_/g, ' ')
+}
+
+function formatSumberPenyebabLabel(code: string | null | undefined): string {
+  if (!code) return '—'
+  if (code === 'INTERNAL') return 'Internal'
+  if (code === 'EKSTERNAL') return 'Eksternal'
+  const match = sumberPenyebabOptions.value.find((item) => item.code === code)
+  return match ? match.label : code
+}
+
+function formatTitikPencegahanLabel(code: string | null | undefined): string {
+  if (!code) return '—'
+  const match = titikPencegahanOptions.value.find((item) => item.code === code)
+  return match ? match.label : code.replace(/_/g, ' ')
+}
+
+function sumberPenyebabBadge(code: string | null | undefined): string {
+  if (code === 'INTERNAL') return 'bg-sky-50 text-sky-700 ring-1 ring-sky-200'
+  if (code === 'EKSTERNAL') return 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
+  return 'bg-slate-100 text-slate-600'
+}
+
+function computePendingResolutionDays(row: ClaimPending): number | null {
+  if (typeof row.lama_penyelesaian_hari === 'number' && Number.isFinite(row.lama_penyelesaian_hari)) {
+    return row.lama_penyelesaian_hari
+  }
+  if (!row.tgl_selesai || !row.tgl_umpan_balik) return null
+  const start = Date.parse(`${row.tgl_umpan_balik}T00:00:00Z`)
+  const end = Date.parse(`${row.tgl_selesai}T00:00:00Z`)
+  if (Number.isNaN(start) || Number.isNaN(end)) return null
+  return Math.max(0, Math.round((end - start) / 86400000))
+}
+
+const preventionBreakdown = computed(() => {
+  const fromApi = d03.value?.by_titik_pencegahan ?? []
+  if (fromApi.length > 0) {
+    return [...fromApi].sort((a, b) => b.count - a.count || b.nominal - a.nominal)
+  }
+  const map = new Map<string, { titik_pencegahan: string; count: number; nominal: number }>()
+  for (const row of pendings.value) {
+    if (!row.titik_pencegahan) continue
+    const existing = map.get(row.titik_pencegahan) ?? {
+      titik_pencegahan: row.titik_pencegahan,
+      count: 0,
+      nominal: 0,
+    }
+    existing.count += 1
+    existing.nominal += row.nilai_klaim ?? 0
+    map.set(row.titik_pencegahan, existing)
+  }
+  return Array.from(map.values()).sort((a, b) => b.count - a.count || b.nominal - a.nominal)
+})
+
+const sumberBreakdown = computed(() => {
+  const fromApi = d03.value?.by_sumber_penyebab ?? []
+  let internalCount = 0
+  let internalNominal = 0
+  let eksternalCount = 0
+  let eksternalNominal = 0
+
+  if (fromApi.length > 0) {
+    for (const item of fromApi) {
+      if (item.sumber_penyebab === 'INTERNAL') {
+        internalCount += item.count
+        internalNominal += item.nominal
+      } else if (item.sumber_penyebab === 'EKSTERNAL') {
+        eksternalCount += item.count
+        eksternalNominal += item.nominal
+      }
+    }
+  } else {
+    for (const row of pendings.value) {
+      if (row.sumber_penyebab === 'INTERNAL') {
+        internalCount += 1
+        internalNominal += row.nilai_klaim ?? 0
+      } else if (row.sumber_penyebab === 'EKSTERNAL') {
+        eksternalCount += 1
+        eksternalNominal += row.nilai_klaim ?? 0
+      }
+    }
+  }
+
+  const taggedTotal = internalCount + eksternalCount
+  const internalPct = taggedTotal > 0 ? Math.round((internalCount / taggedTotal) * 100) : 0
+  const eksternalPct = taggedTotal > 0 ? 100 - internalPct : 0
+
+  return {
+    internalCount,
+    internalNominal,
+    eksternalCount,
+    eksternalNominal,
+    taggedTotal,
+    internalPct,
+    eksternalPct,
+  }
+})
+
+const avgResolutionDays = computed<number | null>(() => {
+  const apiVal = d03.value?.avg_lama_penyelesaian_hari
+  if (typeof apiVal === 'number' && Number.isFinite(apiVal)) {
+    return apiVal
+  }
+  const days = pendings.value
+    .map((row) => computePendingResolutionDays(row))
+    .filter((v): v is number => v !== null)
+  if (days.length === 0) return null
+  return days.reduce((acc, v) => acc + v, 0) / days.length
+})
+
+const resolvedPendingCount = computed<number>(() =>
+  pendings.value.filter((row) => Boolean(row.tgl_selesai)).length,
+)
+
+const d03PreventionChartOption = computed<EChartsCoreOption | null>(() => {
+  const rows = [...preventionBreakdown.value].reverse()
+  if (rows.length === 0) return null
+
+  return {
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      formatter: (params: unknown) => {
+        const list = Array.isArray(params) ? params : []
+        const first = list[0] as { dataIndex?: number } | undefined
+        const row = rows[first?.dataIndex ?? 0]
+        if (!row) return ''
+        return [
+          `<div style="font-weight:700;margin-bottom:4px">${formatTitikPencegahanLabel(row.titik_pencegahan)}</div>`,
+          `<div>Jumlah Kasus: <strong>${formatInteger(row.count)}</strong></div>`,
+          `<div>Total Nominal: <strong>${formatRupiah(row.nominal)}</strong></div>`,
+        ].join('')
+      },
+    },
+    grid: { top: 10, left: 176, right: 28, bottom: 24 },
+    xAxis: {
+      type: 'value',
+      minInterval: 1,
+      axisLabel: { color: '#64748b', fontSize: 10 },
+      splitLine: { lineStyle: { color: '#f1f5f9' } },
+    },
+    yAxis: {
+      type: 'category',
+      data: rows.map((r) => {
+        const label = formatTitikPencegahanLabel(r.titik_pencegahan)
+        return label.length > 28 ? `${label.slice(0, 28)}…` : label
+      }),
+      axisLabel: { color: '#334155', fontSize: 11 },
+      axisLine: { lineStyle: { color: '#cbd5e1' } },
+    },
+    series: [
+      {
+        name: 'Jumlah Kasus',
+        type: 'bar',
+        barMaxWidth: 20,
+        itemStyle: { color: '#0d9488', borderRadius: [0, 4, 4, 0] },
+        data: rows.map((r) => r.count),
+      },
+    ],
+  }
+})
+
+async function handleDownloadTemplate(): Promise<void> {
+  downloadingTemplate.value = true
+  errorMessage.value = null
+  try {
+    await downloadPendingsTemplateXlsx()
+    feedbackMessage.value = 'Template Tracker Pending (.xlsx) berhasil diunduh.'
+  } catch (err) {
+    errorMessage.value =
+      err instanceof ApiError
+        ? `${err.message} (${err.code})`
+        : 'Gagal mengunduh template Tracker Pending (.xlsx).'
+  } finally {
+    downloadingTemplate.value = false
+  }
+}
+
+async function handleExportXlsx(): Promise<void> {
+  exportingXlsx.value = true
+  errorMessage.value = null
+  try {
+    await exportPendingsXlsx({ ...appStore.filters })
+    feedbackMessage.value = 'Ekspor Tracker Pending (.xlsx) berhasil diunduh.'
+  } catch (err) {
+    errorMessage.value =
+      err instanceof ApiError
+        ? `${err.message} (${err.code})`
+        : 'Gagal mengekspor Tracker Pending (.xlsx).'
+  } finally {
+    exportingXlsx.value = false
+  }
+}
+
+async function handlePendingsImported(result: XlsxImportResult): Promise<void> {
+  if (result.imported > 0) {
+    const piiNote =
+      result.pii_columns_stripped.length > 0
+        ? ` (${result.pii_columns_stripped.length} kolom PII otomatis diabaikan)`
+        : ''
+    feedbackMessage.value = `Impor selesai: ${formatInteger(result.imported)} catatan pending tersimpan${piiNote}.`
+    await loadAll()
+  }
+}
+
 /** D04 Chart: 5 Bucket Warna Aging Klaim Belum Terkirim */
 const d04BucketsChartOption = computed<EChartsCoreOption | null>(() => {
   const buckets = normalizedBuckets.value
@@ -425,36 +843,120 @@ const d04BucketsChartOption = computed<EChartsCoreOption | null>(() => {
 
 function openCreatePending(): void {
   formError.value = null
-  pendingForm.no_sep = ''
-  pendingForm.tgl_umpan_balik = todayIso()
-  pendingForm.kategori = 'ADMINISTRASI'
-  pendingForm.penyebab = ''
-  pendingForm.unit_asal = ''
-  pendingForm.nilai_klaim = 0
-  pendingForm.pic_name = authStore.user?.display_name ?? ''
-  pendingForm.catatan = ''
+  sepQuery.value = ''
+  selectedClaim.value = null
+  Object.assign(pendingForm, {
+    tgl_umpan_balik: '',
+    kategori: '',
+    jenis_pending: '',
+    sumber_penyebab: '',
+    titik_pencegahan: '',
+    penyebab: '',
+    unit_asal: '',
+    nilai_klaim: '',
+    pic_name: '',
+    pelajaran_untuk_tim: '',
+    catatan: '',
+  })
   showPendingModal.value = true
+  void nextTick(() => sepSearchInput.value?.focus())
+  void loadPendingClaimOptions()
+  if (!unitOptions.value.length) void loadUnitOptions()
+}
+
+function closeCreatePending(): void {
+  claimSearchRequest?.abort()
+  showPendingModal.value = false
+}
+
+async function loadUnitOptions(): Promise<void> {
+  unitOptionsError.value = ''
+  try {
+    unitOptions.value = await fetchMasterLists('UNIT_ASAL')
+    if (!unitOptions.value.length) unitOptionsError.value = 'Daftar Unit Asal belum tersedia.'
+  } catch {
+    unitOptionsError.value = 'Gagal memuat daftar Unit Asal.'
+  }
+}
+
+async function loadPendingClaimOptions(): Promise<void> {
+  claimSearchRequest?.abort()
+  const request = new AbortController()
+  claimSearchRequest = request
+  const query = sepQuery.value.trim()
+  pendingClaims.value = []
+  claimSearchError.value = ''
+  searchingClaims.value = true
+  try {
+    const items = await searchPendingClaims(appStore.filters, query, request.signal)
+    if (request.signal.aborted) return
+    pendingClaims.value = items
+    const exact = items.find((item) => item.no_sep === query)
+    if (exact) selectPendingClaim(exact)
+  } catch (err) {
+    if (request.signal.aborted) return
+    claimSearchError.value = err instanceof ApiError ? err.message : 'Gagal memuat daftar SEP.'
+  } finally {
+    if (!request.signal.aborted) searchingClaims.value = false
+  }
+}
+
+function selectPendingClaim(claim: PendingClaimOption): void {
+  selectedClaim.value = claim
+  pendingForm.nilai_klaim = claim.nilai_diajukan ?? ''
+  pendingForm.unit_asal = ''
+  void nextTick(() => feedbackDateInput.value?.focus())
+}
+
+function clearPendingClaim(): void {
+  selectedClaim.value = null
+  pendingForm.nilai_klaim = ''
+  pendingForm.unit_asal = ''
+  Object.assign(pendingForm, {
+    tgl_umpan_balik: '',
+    kategori: '',
+    jenis_pending: '',
+    sumber_penyebab: '',
+    titik_pencegahan: '',
+    penyebab: '',
+    pic_name: '',
+    pelajaran_untuk_tim: '',
+    catatan: '',
+  })
+  void nextTick(() => sepSearchInput.value?.focus())
 }
 
 async function submitCreatePending(): Promise<void> {
   formError.value = null
-  if (!pendingForm.no_sep.trim() || !pendingForm.penyebab.trim() || !pendingForm.unit_asal.trim()) {
-    formError.value = 'No. SEP, penyebab, dan unit asal wajib diisi.'
+  const claim = selectedClaim.value
+  if (!claim || !pendingForm.tgl_umpan_balik || !pendingForm.kategori || !pendingForm.penyebab.trim() ||
+      !pendingForm.unit_asal || !pendingForm.pic_name.trim()) {
+    formError.value = 'Pilih SEP dan lengkapi tanggal umpan balik, kategori, penyebab, unit asal, serta PIC.'
+    return
+  }
+  const nominal = pendingForm.nilai_klaim
+  if (nominal !== '' && (!Number.isSafeInteger(nominal) || nominal < 0)) {
+    formError.value = 'Isi nominal dengan rupiah bulat atau kosongkan jika belum tersedia.'
     return
   }
   submitting.value = true
   try {
     await createPending({
-      no_sep: pendingForm.no_sep.trim(),
+      no_sep: claim.no_sep,
       tgl_umpan_balik: pendingForm.tgl_umpan_balik,
       kategori: pendingForm.kategori,
       penyebab: pendingForm.penyebab.trim(),
-      unit_asal: pendingForm.unit_asal.trim(),
-      nilai_klaim: Math.max(0, Math.round(Number(pendingForm.nilai_klaim) || 0)),
-      pic_name: pendingForm.pic_name.trim() || authStore.user?.display_name || 'Casemix',
+      unit_asal: pendingForm.unit_asal,
+      nilai_klaim: claim.nilai_diajukan === null && nominal !== '' ? nominal : undefined,
+      pic_name: pendingForm.pic_name.trim(),
+      pic_user_id: pendingForm.pic_name.trim() === authStore.user?.display_name ? Number(authStore.user.id) || undefined : undefined,
+      jenis_pending: pendingForm.jenis_pending || undefined,
+      sumber_penyebab: pendingForm.sumber_penyebab || undefined,
+      titik_pencegahan: pendingForm.titik_pencegahan || undefined,
+      pelajaran_untuk_tim: pendingForm.pelajaran_untuk_tim.trim() || undefined,
       catatan: pendingForm.catatan.trim() || undefined,
     })
-    showPendingModal.value = false
+    closeCreatePending()
     feedbackMessage.value = 'Catatan klaim pending berhasil disimpan.'
     await loadAll()
   } catch (err) {
@@ -470,6 +972,10 @@ function openUpdatePending(row: ClaimPending): void {
   editingPending.value = row
   pendingUpdateForm.hasil = row.hasil === 'TERBUKA' ? 'LAYAK_PENUH' : row.hasil
   pendingUpdateForm.tgl_selesai = row.tgl_selesai || todayIso()
+  pendingUpdateForm.jenis_pending = row.jenis_pending || ''
+  pendingUpdateForm.sumber_penyebab = row.sumber_penyebab || ''
+  pendingUpdateForm.titik_pencegahan = row.titik_pencegahan || ''
+  pendingUpdateForm.pelajaran_untuk_tim = row.pelajaran_untuk_tim || ''
   pendingUpdateForm.catatan = row.catatan || ''
 }
 
@@ -482,6 +988,10 @@ async function submitUpdatePending(): Promise<void> {
       hasil: pendingUpdateForm.hasil,
       tgl_selesai:
         pendingUpdateForm.hasil === 'TERBUKA' ? '' : pendingUpdateForm.tgl_selesai || todayIso(),
+      jenis_pending: pendingUpdateForm.jenis_pending || null,
+      sumber_penyebab: pendingUpdateForm.sumber_penyebab || null,
+      titik_pencegahan: pendingUpdateForm.titik_pencegahan || null,
+      pelajaran_untuk_tim: pendingUpdateForm.pelajaran_untuk_tim.trim() || null,
       catatan: pendingUpdateForm.catatan.trim() || undefined,
     })
     editingPending.value = null
@@ -602,7 +1112,7 @@ function disputeStatusBadge(status: DisputeStatus): string {
 <template>
   <div class="space-y-6">
     <!-- Global Filter Bar -->
-    <FilterBar :loading="loading" @refresh="refreshDashboard" />
+    <FilterBar :loading="loading" all-months-label="Semua Bulan" year-label="Tahun" @refresh="refreshDashboard" />
 
     <!-- Error / Feedback Alerts -->
     <div
@@ -649,20 +1159,20 @@ function disputeStatusBadge(status: DisputeStatus): string {
     <section class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
       <KpiCard
         code="D03"
-        label="Total Klaim Pending"
+        label="Pending Tercatat di Register"
         :value="d03?.total_pending_count ?? null"
         format="integer"
         target-label="Total kasus tercatat"
-        :delta-text="d03 ? formatRupiah(d03.total_pending_nominal) : null"
+        :delta-text="pendingNominalSummary"
         :loading="loading"
       />
       <KpiCard
         code="D03"
         label="Pending Lewat Tenggat"
-        :value="d03?.overdue_pending_count ?? null"
+        :value="d03?.total_pending_count ? d03.overdue_pending_count : null"
         format="integer"
         target-label="Target 0 kasus overdue"
-        :status="(d03?.overdue_pending_count ?? 0) === 0 ? 'ON_TARGET' : 'BELOW_TARGET'"
+        :status="!d03?.total_pending_count ? 'NEUTRAL' : d03.overdue_pending_count === 0 ? 'ON_TARGET' : 'BELOW_TARGET'"
         :delta-text="d03 ? `${formatInteger(d03.open_pending_count)} pending terbuka` : null"
         :delta-tone="(d03?.overdue_pending_count ?? 0) > 0 ? 'negative' : 'neutral'"
         :loading="loading"
@@ -670,20 +1180,20 @@ function disputeStatusBadge(status: DisputeStatus): string {
       <KpiCard
         code="D03"
         label="Dispute > 60 Hari"
-        :value="d03?.open_dispute_over_60d_count ?? null"
+        :value="d03?.total_dispute_count ? d03.open_dispute_over_60d_count : null"
         format="integer"
-        target-label="Proses TKMKB / Kemenkes"
-        :status="(d03?.open_dispute_over_60d_count ?? 0) === 0 ? 'ON_TARGET' : 'BELOW_TARGET'"
+        target-label="Hari kalender sejak pengajuan"
+        :status="!d03?.total_dispute_count ? 'NEUTRAL' : d03.open_dispute_over_60d_count === 0 ? 'ON_TARGET' : 'BELOW_TARGET'"
         :delta-text="d03 ? `${formatInteger(d03.total_dispute_count)} total dispute` : null"
         :delta-tone="(d03?.open_dispute_over_60d_count ?? 0) > 0 ? 'negative' : 'neutral'"
         :loading="loading"
       />
       <KpiCard
         code="D04"
-        label="Tanggal Kirim Kosong > 60 Hari"
+        :label="`Belum Kirim > ${d04RiskDays} Hari`"
         :value="d04?.over_60d_count ?? null"
         format="integer"
-        target-label="Oranye + Merah + Kedaluwarsa"
+        :target-label="d04?.as_of_date ? `Acuan ${d04.as_of_date} WITA` : undefined"
         :status="(d04?.over_60d_count ?? 0) === 0 ? 'ON_TARGET' : 'BELOW_TARGET'"
         :delta-text="d04 ? formatRupiah(d04.over_60d_nominal) : null"
         :delta-tone="(d04?.over_60d_count ?? 0) > 0 ? 'negative' : 'neutral'"
@@ -697,50 +1207,246 @@ function disputeStatusBadge(status: DisputeStatus): string {
         <div class="mb-3 flex items-center justify-between gap-2">
           <div>
             <h2 class="text-sm font-bold text-slate-900">D03 — Pending per Kategori &amp; Overdue</h2>
-            <p class="text-xs text-slate-500">
-              Tenggat internal: 3 hari kerja (Administrasi/Koding) · 5 hari kerja (Medis + 2 HK telaah DPJP).
+            <p v-if="d03?.as_of_date" class="text-xs text-slate-600">
+              Periode tanggal umpan balik {{ filterPeriod }} · Acuan {{ d03.as_of_date }} WITA
+            </p>
+            <p v-if="pendingCalendar" class="mt-1 text-xs text-slate-600">
+              Administrasi/Koding {{ pendingCalendar.administration_days }} hari kerja.
+              Medis {{ pendingCalendar.medical_days }} hari kerja dengan telaah DPJP maksimal hari kerja ke-{{ pendingCalendar.review_days }}.
+              Pending terbuka lewat tenggat mulai hari berikutnya pukul 00.00 WITA.
+            </p>
+            <p v-if="pendingCalendar?.holiday_count === 0" class="mt-1 text-xs text-amber-800">
+              Kalender libur {{ appStore.filters.tahun }} belum terisi. Perhitungan melewati Sabtu dan Minggu.
+            </p>
+            <p v-else-if="pendingCalendar && pendingCalendar.holiday_count === null" class="mt-1 text-xs text-amber-800">
+              Cakupan kalender libur tidak dapat dimuat.
             </p>
           </div>
         </div>
-        <BaseChart
+        <div v-if="!loading && d03 && (!d03.total_pending_count || registrationCoverage?.without_register_sep)"
+          class="mb-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-relaxed text-slate-700"
+        >
+          <p v-if="!d03.total_pending_count" class="font-semibold">
+            Belum ada entri register untuk periode umpan balik {{ filterPeriod }}.
+          </p>
+          <p v-if="registrationCoverage?.pending_sep" class="mt-1">
+            Pada periode pulang {{ filterPeriod }}, <strong>{{ formatInteger(registrationCoverage.pending_sep) }} SEP</strong>
+            berstatus Pending di BPJS. <strong>{{ formatInteger(registrationCoverage.without_register_sep) }} SEP</strong>
+            belum pernah dicatat di register.
+          </p>
+          <p v-if="!d03.total_pending_count" class="mt-1">
+            Grafik kategori dan penyebab terisi setelah umpan balik dicatat di register.
+          </p>
+          <button v-if="canMutate && (!d03.total_pending_count || registrationCoverage?.without_register_sep)"
+            type="button"
+            class="no-print mt-2 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-clinical-700 hover:bg-clinical-50"
+            @click="openCreatePending()"
+          >
+            Catat Pending
+          </button>
+        </div>
+        <BaseChart v-if="loading || d03CategoryChartOption"
           :option="d03CategoryChartOption"
           :loading="loading"
           height="260px"
-          empty-text="Belum ada data pending per kategori untuk filter yang dipilih."
           aria-label="Grafik D03 Pending per Kategori"
         />
       </div>
 
-      <div class="card-surface print-avoid-break p-5">
+      <div v-if="loading || d03TopCausesChartOption || d03?.pending_without_nominal_count" class="card-surface print-avoid-break p-5">
         <div class="mb-3">
           <h2 class="text-sm font-bold text-slate-900">D03 — Top Penyebab Pending (Nominal Rupiah)</h2>
           <p class="text-xs text-slate-500">
             Urutan penyebab pending dengan dampak finansial terbesar untuk prioritas perbaikan hulu.
+          </p>
+          <p v-if="d03?.pending_without_nominal_count" class="mt-1 text-xs text-amber-800">
+            {{ formatInteger(d03.pending_without_nominal_count) }} catatan belum memiliki nominal pengajuan.
           </p>
         </div>
         <BaseChart
           :option="d03TopCausesChartOption"
           :loading="loading"
           height="260px"
-          empty-text="Belum ada data penyebab pending untuk filter yang dipilih."
+          empty-text="Nominal pengajuan belum tersedia untuk filter yang dipilih."
           aria-label="Grafik D03 Top Penyebab Pending"
         />
       </div>
     </section>
+
+    <!-- D03 Toolkit iDRG: Analisis Titik Pencegahan, Sumber Penyebab & Lama Penyelesaian -->
+    <section class="card-surface print-avoid-break p-5">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div class="flex items-center gap-2">
+            <ShieldCheck class="h-4 w-4 text-teal-600" />
+            <h2 class="text-sm font-bold text-slate-900">
+              Analisis Titik Pencegahan &amp; Sumber Penyebab
+            </h2>
+          </div>
+          <p class="mt-0.5 text-xs text-slate-500">
+            Pemetaan hulu (Internal vs Eksternal &amp; 6 titik pencegahan) untuk mencegah pending berulang.
+          </p>
+        </div>
+
+        <!-- Rata-rata Lama Penyelesaian Pill -->
+        <div class="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+          <Clock class="h-4 w-4 shrink-0 text-clinical-600" />
+          <div>
+            <p class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+              Rata-rata Lama Penyelesaian
+            </p>
+            <p class="font-bold tabular-nums text-slate-900">
+              <template v-if="avgResolutionDays !== null">
+                {{ avgResolutionDays.toFixed(1).replace('.', ',') }} hari
+                <span class="font-normal text-slate-500">
+                  ({{ formatInteger(resolvedPendingCount) }} selesai)
+                </span>
+              </template>
+              <template v-else>Belum ada pending selesai</template>
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div class="mt-4 grid grid-cols-1 gap-5 lg:grid-cols-5 lg:items-center">
+        <!-- Internal vs Eksternal Summary -->
+        <div class="space-y-3 lg:col-span-2">
+          <div class="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-slate-800">Rasio Sumber Penyebab</span>
+              <span class="text-[11px] tabular-nums text-slate-500">
+                {{ formatInteger(sumberBreakdown.taggedTotal) }} terklasifikasi
+              </span>
+            </div>
+
+            <div
+              v-if="sumberBreakdown.taggedTotal > 0"
+              class="mt-2.5 flex h-2.5 w-full overflow-hidden rounded-full bg-slate-200"
+              role="img"
+              :aria-label="`Internal ${sumberBreakdown.internalPct}%, Eksternal ${sumberBreakdown.eksternalPct}%`"
+            >
+              <div
+                class="bg-sky-600 transition-all"
+                :style="{ width: `${sumberBreakdown.internalPct}%` }"
+              />
+              <div
+                class="bg-amber-500 transition-all"
+                :style="{ width: `${sumberBreakdown.eksternalPct}%` }"
+              />
+            </div>
+            <p v-else class="mt-2 text-[11px] text-slate-500">
+              Belum ada catatan pending yang diklasifikasikan sumber penyebabnya.
+            </p>
+
+            <div class="mt-3 grid grid-cols-2 gap-2.5">
+              <div class="rounded-md border border-sky-200/80 bg-sky-50/70 p-2.5">
+                <div class="flex items-center justify-between gap-1">
+                  <span class="text-[10px] font-bold uppercase text-sky-800">Internal RS</span>
+                  <span class="text-[11px] font-bold tabular-nums text-sky-700">
+                    {{ sumberBreakdown.internalPct }}%
+                  </span>
+                </div>
+                <p class="mt-1 text-lg font-bold tabular-nums text-slate-900">
+                  {{ formatInteger(sumberBreakdown.internalCount) }}
+                </p>
+                <p class="text-[10px] tabular-nums text-slate-600">
+                  {{ formatRupiahCompact(sumberBreakdown.internalNominal) }}
+                </p>
+              </div>
+              <div class="rounded-md border border-amber-200/80 bg-amber-50/70 p-2.5">
+                <div class="flex items-center justify-between gap-1">
+                  <span class="text-[10px] font-bold uppercase text-amber-900">Eksternal</span>
+                  <span class="text-[11px] font-bold tabular-nums text-amber-800">
+                    {{ sumberBreakdown.eksternalPct }}%
+                  </span>
+                </div>
+                <p class="mt-1 text-lg font-bold tabular-nums text-slate-900">
+                  {{ formatInteger(sumberBreakdown.eksternalCount) }}
+                </p>
+                <p class="text-[10px] tabular-nums text-slate-600">
+                  {{ formatRupiahCompact(sumberBreakdown.eksternalNominal) }}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Horizontal Bar Chart: Titik Pencegahan Hulu -->
+        <div class="lg:col-span-3">
+          <BaseChart
+            :option="d03PreventionChartOption"
+            :loading="loading"
+            height="210px"
+            empty-text="Belum ada data titik pencegahan. Lengkapi kolom Titik Pencegahan saat mencatat atau memperbarui pending."
+            aria-label="Grafik Distribusi Titik Pencegahan Pending"
+          />
+        </div>
+      </div>
+    </section>
+
+    <details v-if="authStore.role === 'ADMIN_IT'" class="no-print card-surface px-4 py-3">
+      <summary class="cursor-pointer text-sm font-semibold text-slate-800">Kalender Kerja RSAS</summary>
+      <form class="mt-3 flex flex-wrap items-end gap-3" @submit.prevent="submitHoliday()">
+        <label class="text-xs font-medium">
+          Tanggal Libur
+          <input v-model="holidayForm.date" type="date" required class="mt-1 block rounded border border-slate-300 px-2 py-1.5" />
+        </label>
+        <label class="min-w-56 flex-1 text-xs font-medium">
+          Keterangan Libur
+          <input v-model="holidayForm.description" type="text" maxlength="150" required class="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5" />
+        </label>
+        <button type="submit" :disabled="savingHoliday" class="rounded bg-clinical-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-60">
+          Simpan Hari Libur
+        </button>
+      </form>
+      <p class="mt-2 text-xs text-slate-600">Kalender digunakan saat tenggat pending baru dibuat.</p>
+      <p v-if="holidayFeedback" role="status" class="mt-1 text-xs" :class="holidayFeedback.error ? 'text-rose-800' : 'text-emerald-800'">
+        {{ holidayFeedback.text }}
+      </p>
+    </details>
 
     <!-- D04 Aging Buckets & SMF Breakdown -->
     <section class="card-surface print-avoid-break p-5">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 class="text-sm font-bold text-slate-900">
-            D04 — Umur Klaim dengan Tanggal Kirim Kosong
+            D04 — Umur Klaim Belum Kirim
           </h2>
           <p v-if="d04" class="text-xs text-slate-500">
             <strong>{{ formatInteger(d04.total_unsent_count) }} SEP</strong>
-            dengan tanggal kirim kosong · {{ formatRupiah(d04.total_unsent_nominal) }} tarif INA-CBG.
-            D04 memakai periode tanggal pulang dan dapat mencakup SEP yang sudah tercatat di BPJS.
+            berstatus belum kirim dengan tanggal kirim kosong · {{ formatRupiah(d04.total_unsent_nominal) }} tarif INA-CBG.
+          </p>
+          <p v-if="d04?.as_of_date" class="mt-1 text-xs font-medium text-slate-700">
+            Periode tanggal pulang {{ filterPeriod }} · Umur per {{ d04.as_of_date }} WITA, dalam hari kalender.
+          </p>
+          <p v-if="d04 && d04.future_discharge_count > 0" class="mt-1 text-xs text-amber-800">
+            {{ formatInteger(d04.future_discharge_count) }} SEP bertanggal pulang setelah tanggal acuan dikeluarkan dari aging.
           </p>
         </div>
+      </div>
+
+      <div v-if="appStore.filters.bulan" class="mt-3 flex flex-wrap items-center gap-2 text-xs">
+        <button
+          v-if="d04Snapshot"
+          type="button"
+          class="no-print rounded border border-slate-300 px-2.5 py-1.5 font-medium hover:bg-slate-50"
+          @click="showSnapshot = !showSnapshot"
+        >
+          {{ showSnapshot ? 'Lihat Data Terkini' : 'Lihat Snapshot Tersimpan' }}
+        </button>
+        <button
+          v-else-if="periodClosed && liveD04 && !snapshotError && (authStore.role === 'ADMIN_IT' || authStore.role === 'KEPALA_PENJAMINAN')"
+          type="button"
+          :disabled="savingSnapshot || loading"
+          class="no-print rounded border border-slate-300 px-2.5 py-1.5 font-medium hover:bg-slate-50 disabled:opacity-60"
+          @click="captureSnapshot()"
+        >
+          {{ savingSnapshot ? 'Menyimpan…' : 'Simpan Snapshot Periode' }}
+        </button>
+        <p v-if="showSnapshot && d04Snapshot" class="font-medium text-slate-700">
+          Snapshot agregat diambil {{ formatWitaDateTime(d04Snapshot.captured_at) }} WITA.
+        </p>
+        <p v-if="snapshotError" role="alert" class="text-rose-800">{{ snapshotError }}</p>
       </div>
 
       <!-- 5 Color Bucket Summary Cards -->
@@ -784,7 +1490,7 @@ function disputeStatusBadge(status: DisputeStatus): string {
                   <tr>
                     <th class="px-3 py-2">SMF / Poli</th>
                     <th class="px-3 py-2 text-right">Tanggal Kirim Kosong</th>
-                    <th class="px-3 py-2 text-right">&gt; 60 Hari</th>
+                    <th class="px-3 py-2 text-right">&gt; {{ d04RiskDays }} Hari</th>
                     <th class="px-3 py-2 text-right">Nominal</th>
                   </tr>
                 </thead>
@@ -820,7 +1526,7 @@ function disputeStatusBadge(status: DisputeStatus): string {
         </div>
       </div>
       <D04ClaimDetails
-        v-if="authStore.user?.permissions?.includes('dashboard:claim_audit')"
+        v-if="!showSnapshot && authStore.user?.permissions?.includes('dashboard:claim_audit')"
         :filters="appStore.filters"
         :refresh-version="detailRefreshVersion"
       />
@@ -856,18 +1562,49 @@ function disputeStatusBadge(status: DisputeStatus): string {
           </button>
         </div>
 
-        <div v-if="canMutate" class="no-print flex items-center gap-2">
+        <div class="no-print flex flex-wrap items-center gap-2">
+          <template v-if="activeRegisterTab === 'pending'">
+            <button
+              v-if="canMutate"
+              type="button"
+              :disabled="downloadingTemplate"
+              class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-60"
+              @click="handleDownloadTemplate()"
+            >
+              <Download class="h-3.5 w-3.5 text-clinical-600" />
+              {{ downloadingTemplate ? 'Mengunduh…' : 'Unduh Template .xlsx' }}
+            </button>
+            <button
+              v-if="canMutate"
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50"
+              @click="showImportModal = true"
+            >
+              <Upload class="h-3.5 w-3.5 text-emerald-600" />
+              Impor .xlsx
+            </button>
+            <button
+              v-if="canExportXlsx"
+              type="button"
+              :disabled="exportingXlsx"
+              class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-60"
+              @click="handleExportXlsx()"
+            >
+              <FileSpreadsheet class="h-3.5 w-3.5 text-emerald-700" />
+              {{ exportingXlsx ? 'Mengekspor…' : 'Ekspor .xlsx' }}
+            </button>
+            <button
+              v-if="canMutate"
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-lg bg-clinical-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-clinical-700"
+              @click="openCreatePending()"
+            >
+              <Plus class="h-3.5 w-3.5" />
+              Catat Pending
+            </button>
+          </template>
           <button
-            v-if="activeRegisterTab === 'pending'"
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-lg bg-clinical-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-clinical-700"
-            @click="openCreatePending()"
-          >
-            <Plus class="h-3.5 w-3.5" />
-            Catat Pending
-          </button>
-          <button
-            v-else
+            v-else-if="canMutate"
             type="button"
             class="inline-flex items-center gap-1.5 rounded-lg bg-clinical-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-clinical-700"
             @click="openCreateDispute()"
@@ -884,10 +1621,12 @@ function disputeStatusBadge(status: DisputeStatus): string {
           <thead class="bg-slate-50 text-left font-semibold uppercase tracking-wide text-slate-500">
             <tr>
               <th class="px-4 py-3">No. SEP</th>
-              <th class="px-4 py-3">Kategori</th>
+              <th class="px-4 py-3">Kategori &amp; Jenis</th>
               <th class="px-4 py-3">Penyebab &amp; Unit Asal</th>
+              <th class="px-4 py-3">Titik Pencegahan &amp; Sumber</th>
               <th class="px-4 py-3 text-right">Nilai Klaim</th>
               <th class="px-4 py-3">Tenggat Internal</th>
+              <th class="px-4 py-3 text-right">Lama Selesai</th>
               <th class="px-4 py-3">PIC</th>
               <th class="px-4 py-3 text-center">Hasil</th>
               <th v-if="canMutate" class="no-print px-4 py-3 text-right">Aksi</th>
@@ -895,12 +1634,12 @@ function disputeStatusBadge(status: DisputeStatus): string {
           </thead>
           <tbody class="divide-y divide-slate-100 bg-white text-slate-700">
             <tr v-if="crudLoading && pendings.length === 0">
-              <td :colspan="canMutate ? 8 : 7" class="px-4 py-6 text-center text-slate-500">
+              <td :colspan="canMutate ? 10 : 9" class="px-4 py-6 text-center text-slate-500">
                 Memuat register klaim pending...
               </td>
             </tr>
             <tr v-else-if="pendings.length === 0">
-              <td :colspan="canMutate ? 8 : 7" class="px-4 py-6 text-center text-slate-500">
+              <td :colspan="canMutate ? 10 : 9" class="px-4 py-6 text-center text-slate-500">
                 Belum ada catatan pending pada periode ini.
               </td>
             </tr>
@@ -912,19 +1651,60 @@ function disputeStatusBadge(status: DisputeStatus): string {
                 <span class="badge-pill bg-slate-100 text-[10px] font-semibold text-slate-700">
                   {{ row.kategori }}
                 </span>
+                <div v-if="row.jenis_pending" class="mt-1 text-[10px] text-slate-500">
+                  {{ formatJenisPendingLabel(row.jenis_pending) }}
+                </div>
               </td>
               <td class="px-4 py-2.5">
                 <div class="font-medium text-slate-900">{{ row.penyebab }}</div>
                 <div class="text-[11px] text-slate-500">Unit: {{ row.unit_asal }}</div>
               </td>
+              <td class="px-4 py-2.5">
+                <div class="flex flex-wrap items-center gap-1">
+                  <span
+                    v-if="row.sumber_penyebab"
+                    class="badge-pill text-[10px] font-semibold"
+                    :class="sumberPenyebabBadge(row.sumber_penyebab)"
+                  >
+                    {{ formatSumberPenyebabLabel(row.sumber_penyebab) }}
+                  </span>
+                  <span
+                    v-if="row.titik_pencegahan"
+                    class="badge-pill bg-teal-50 text-[10px] font-semibold text-teal-800 ring-1 ring-teal-200"
+                  >
+                    {{ formatTitikPencegahanLabel(row.titik_pencegahan) }}
+                  </span>
+                  <span v-if="!row.sumber_penyebab && !row.titik_pencegahan" class="text-[11px] text-slate-400">
+                    —
+                  </span>
+                </div>
+                <p
+                  v-if="row.pelajaran_untuk_tim"
+                  class="mt-1 line-clamp-1 max-w-[220px] text-[10px] italic text-slate-500"
+                  :title="row.pelajaran_untuk_tim"
+                >
+                  Pelajaran: {{ row.pelajaran_untuk_tim }}
+                </p>
+              </td>
               <td class="px-4 py-2.5 text-right font-semibold tabular-nums">
-                {{ formatRupiah(row.nilai_klaim) }}
+                {{ row.nilai_klaim == null ? 'Belum tersedia' : formatRupiah(row.nilai_klaim) }}
               </td>
               <td class="px-4 py-2.5 tabular-nums">
                 <div>{{ row.tenggat_internal }}</div>
                 <div v-if="row.tenggat_telaah_dpjp" class="text-[10px] text-slate-500">
                   DPJP: {{ row.tenggat_telaah_dpjp }}
                 </div>
+              </td>
+              <td class="px-4 py-2.5 text-right tabular-nums">
+                <span
+                  v-if="computePendingResolutionDays(row) !== null"
+                  class="font-semibold text-slate-800"
+                >
+                  {{ formatInteger(computePendingResolutionDays(row)!) }} hari
+                </span>
+                <span v-else class="text-[11px] text-slate-400">
+                  {{ row.hasil === 'TERBUKA' ? 'Terbuka' : '—' }}
+                </span>
               </td>
               <td class="px-4 py-2.5">{{ row.pic_name }}</td>
               <td class="px-4 py-2.5 text-center">
@@ -1017,10 +1797,10 @@ function disputeStatusBadge(status: DisputeStatus): string {
       v-if="showPendingModal"
       class="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
     >
-      <div class="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl">
+      <div role="dialog" aria-modal="true" aria-labelledby="pending-form-title" class="max-h-full w-full max-w-lg overflow-y-auto rounded-xl bg-white p-5 shadow-xl">
         <div class="flex items-center justify-between border-b border-slate-200 pb-3">
-          <h3 class="text-sm font-bold text-slate-900">Catat Klaim Pending (Zero PII)</h3>
-          <button type="button" class="text-slate-400 hover:text-slate-700" @click="showPendingModal = false">
+          <h3 id="pending-form-title" class="text-sm font-bold text-slate-900">Catat Klaim Pending (Zero PII)</h3>
+          <button type="button" aria-label="Tutup" :disabled="submitting" class="text-slate-400 hover:text-slate-700" @click="closeCreatePending">
             <X class="h-4 w-4" />
           </button>
         </div>
@@ -1029,97 +1809,219 @@ function disputeStatusBadge(status: DisputeStatus): string {
           <div v-if="formError" class="rounded-lg bg-rose-50 px-3 py-2 text-rose-700">
             {{ formError }}
           </div>
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label class="block font-semibold text-slate-700">No. SEP *</label>
+          <div v-if="!selectedClaim">
+            <label for="pending-sep-query" class="block font-semibold text-slate-700">Cari No. SEP</label>
+            <div class="mt-1 flex gap-2">
               <input
-                v-model="pendingForm.no_sep"
+                id="pending-sep-query"
+                ref="sepSearchInput"
+                v-model="sepQuery"
                 type="text"
-                required
-                placeholder="1801R001..."
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+                maxlength="40"
+                autocomplete="off"
+                placeholder="Ketik awalan atau tempel nomor lengkap"
+                class="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+                @keydown.enter.prevent="loadPendingClaimOptions"
               />
+              <button type="button" class="rounded-lg border border-slate-300 px-3 py-2 font-semibold hover:bg-slate-50" @click="loadPendingClaimOptions">
+                Cari SEP
+              </button>
             </div>
-            <div>
-              <label class="block font-semibold text-slate-700">Tgl Umpan Balik *</label>
-              <input
-                v-model="pendingForm.tgl_umpan_balik"
-                type="date"
-                required
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              />
-            </div>
-            <div>
-              <label class="block font-semibold text-slate-700">Kategori *</label>
-              <select
-                v-model="pendingForm.kategori"
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              >
-                <option value="ADMINISTRASI">ADMINISTRASI (3 HK)</option>
-                <option value="KODING">KODING (3 HK)</option>
-                <option value="MEDIS">MEDIS (5 HK / 2 HK DPJP)</option>
-              </select>
-            </div>
-            <div>
-              <label class="block font-semibold text-slate-700">Nilai Klaim (Rp) *</label>
-              <input
-                v-model.number="pendingForm.nilai_klaim"
-                type="number"
-                min="0"
-                step="1"
-                required
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              />
-            </div>
+            <p class="mt-2 text-slate-500">Daftar awal menampilkan SEP Pending BPJS yang belum tercatat pada periode pulang {{ filterPeriod }}.</p>
+            <p v-if="searchingClaims" role="status" class="mt-2 text-slate-500">Memuat data SEP…</p>
+            <p v-else-if="claimSearchError" role="alert" class="mt-2 text-rose-700">{{ claimSearchError }}</p>
+            <ul v-else-if="pendingClaims.length" class="mt-2 max-h-52 divide-y divide-slate-200 overflow-y-auto rounded-lg border border-slate-200">
+              <li v-for="claim in pendingClaims" :key="claim.no_sep">
+                <button type="button" class="block w-full px-3 py-2 text-left hover:bg-slate-50" @click="selectPendingClaim(claim)">
+                  <span class="block font-mono font-semibold text-slate-900">{{ claim.no_sep }}</span>
+                  <span class="text-slate-600">{{ claim.tgl_pulang }} · {{ claim.jenis_rawat === 'RI' ? 'Rawat Inap' : 'Rawat Jalan' }} · {{ formatSmfLabel(claim.smf_code) }}</span>
+                </button>
+              </li>
+            </ul>
+            <p v-else class="mt-2 text-slate-600">Tidak ada SEP yang cocok. Coba cari dengan nomor lengkap.</p>
           </div>
-          <div>
-            <label class="block font-semibold text-slate-700">Penyebab Pending *</label>
-            <input
-              v-model="pendingForm.penyebab"
-              type="text"
-              required
-              placeholder="Contoh: Resume medis belum lengkap / Konfirmasi diagnosis sekunder"
-              class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-            />
-          </div>
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label class="block font-semibold text-slate-700">Unit Asal *</label>
-              <input
-                v-model="pendingForm.unit_asal"
-                type="text"
-                required
-                placeholder="IGD / Rawat Inap / Poli"
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              />
+          <template v-else>
+            <div class="flex items-start justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2">
+              <div>
+                <p class="font-semibold text-slate-900">SEP <span class="font-mono">{{ selectedClaim.no_sep }}</span></p>
+                <p class="mt-1 text-slate-600">
+                  Pulang {{ selectedClaim.tgl_pulang }} · {{ selectedClaim.jenis_rawat === 'RI' ? 'Rawat Inap' : 'Rawat Jalan' }} · {{ formatSmfLabel(selectedClaim.smf_code) }}
+                </p>
+                <p class="mt-1 text-slate-600">Episode SIMRS · Status BPJS {{ selectedClaim.status_klaim }}</p>
+              </div>
+              <button type="button" :disabled="submitting" class="shrink-0 font-semibold text-clinical-700 hover:underline" @click="clearPendingClaim">
+                Ganti SEP
+              </button>
             </div>
-            <div>
-              <label class="block font-semibold text-slate-700">PIC Tindak Lanjut *</label>
-              <input
-                v-model="pendingForm.pic_name"
-                type="text"
-                required
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              />
-            </div>
-          </div>
-          <div>
-            <label class="block font-semibold text-slate-700">Catatan (Tanpa Data Identitas Pasien)</label>
-            <textarea
-              v-model="pendingForm.catatan"
-              rows="2"
-              class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-            />
-          </div>
+            <fieldset :disabled="submitting" class="space-y-3">
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label for="pending-feedback-date" class="block font-semibold text-slate-700">Tgl Umpan Balik *</label>
+                  <input
+                    id="pending-feedback-date"
+                    ref="feedbackDateInput"
+                    v-model="pendingForm.tgl_umpan_balik"
+                    type="date"
+                    required
+                    class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                  <p class="mt-1 text-slate-500">Tanggal umpan balik diterima.</p>
+                </div>
+                <div>
+                  <label for="pending-category" class="block font-semibold text-slate-700">Kategori *</label>
+                  <select
+                    id="pending-category"
+                    v-model="pendingForm.kategori"
+                    required
+                    class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  >
+                    <option disabled value="">Pilih kategori</option>
+                    <option value="ADMINISTRASI">Administrasi</option>
+                    <option value="KODING">Koding</option>
+                    <option value="MEDIS">Medis</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="pending-nominal" class="block font-semibold text-slate-700">Nominal Pengajuan (Rp)</label>
+                  <input
+                    id="pending-nominal"
+                    v-model.number="pendingForm.nilai_klaim"
+                    type="number"
+                    min="0"
+                    step="1"
+                    :readonly="selectedClaim.nilai_diajukan !== null"
+                    placeholder="Belum tersedia"
+                    class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                  <p class="mt-1 text-slate-500">{{ selectedClaim.nilai_diajukan !== null ? 'Nominal dari V-Klaim.' : 'Isi jika nominal pengajuan diketahui.' }}</p>
+                </div>
+              </div>
+              <div>
+                <label for="pending-cause" class="block font-semibold text-slate-700">Penyebab Pending sesuai Umpan Balik *</label>
+                <input
+                  id="pending-cause"
+                  v-model="pendingForm.penyebab"
+                  type="text"
+                  required
+                  placeholder="Contoh: Resume medis belum lengkap / Konfirmasi diagnosis sekunder"
+                  class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label for="pending-origin-unit" class="block font-semibold text-slate-700">Unit Asal *</label>
+                  <select
+                    id="pending-origin-unit"
+                    v-model="pendingForm.unit_asal"
+                    required
+                    class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  >
+                    <option disabled value="">Pilih unit</option>
+                    <option v-for="unit in unitOptions" :key="unit.code" :value="unit.code">{{ unit.label }}</option>
+                  </select>
+                  <button v-if="suggestedUnit && !pendingForm.unit_asal" type="button" class="mt-1 text-left text-clinical-700 hover:underline" @click="pendingForm.unit_asal = suggestedUnit.code">
+                    Pilih saran {{ suggestedUnit.label }}
+                  </button>
+                  <p v-if="unitOptionsError" class="mt-1 text-rose-700">
+                    {{ unitOptionsError }} <button type="button" class="underline" @click="loadUnitOptions">Muat kembali</button>
+                  </p>
+                </div>
+                <div>
+                  <label for="pending-pic" class="block font-semibold text-slate-700">PIC Tindak Lanjut *</label>
+                  <input
+                    id="pending-pic"
+                    v-model="pendingForm.pic_name"
+                    type="text"
+                    required
+                    class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                  <button v-if="authStore.user && !pendingForm.pic_name" type="button" class="mt-1 text-left text-clinical-700 hover:underline" @click="pendingForm.pic_name = authStore.user.display_name">
+                    Tugaskan ke saya
+                  </button>
+                </div>
+              </div>
+              <!-- Analisis Akar Masalah & Pencegahan (Toolkit iDRG) -->
+              <div class="space-y-3 rounded-lg border border-teal-200/80 bg-teal-50/40 p-3">
+                <p class="text-[11px] font-bold uppercase tracking-wide text-teal-900">
+                  Analisis Akar Masalah &amp; Titik Pencegahan (Opsional)
+                </p>
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label for="pending-jenis" class="block font-semibold text-slate-700">Jenis Pending</label>
+                    <select
+                      id="pending-jenis"
+                      v-model="pendingForm.jenis_pending"
+                      class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      <option value="">— Pilih jenis pending —</option>
+                      <option v-for="opt in jenisPendingOptions" :key="opt.code" :value="opt.code">
+                        {{ opt.label }}
+                      </option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="pending-sumber" class="block font-semibold text-slate-700">Sumber Penyebab</label>
+                    <select
+                      id="pending-sumber"
+                      v-model="pendingForm.sumber_penyebab"
+                      class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      <option value="">— Pilih sumber —</option>
+                      <option v-for="opt in sumberPenyebabOptions" :key="opt.code" :value="opt.code">
+                        {{ opt.label }}
+                      </option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label for="pending-prevention" class="block font-semibold text-slate-700">Titik Pencegahan Hulu</label>
+                  <select
+                    id="pending-prevention"
+                    v-model="pendingForm.titik_pencegahan"
+                    class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                  >
+                    <option value="">— Pilih titik pencegahan —</option>
+                    <option v-for="opt in titikPencegahanOptions" :key="opt.code" :value="opt.code">
+                      {{ opt.label }}
+                    </option>
+                  </select>
+                </div>
+                <div>
+                  <label for="pending-lesson" class="block font-semibold text-slate-700">
+                    Pelajaran untuk Tim (Non-Punitif · Tanpa PII)
+                  </label>
+                  <textarea
+                    id="pending-lesson"
+                    v-model="pendingForm.pelajaran_untuk_tim"
+                    rows="2"
+                    placeholder="Contoh: Pastikan hasil PA & laporan operasi terlampir sebelum koding final."
+                    class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label for="pending-note" class="block font-semibold text-slate-700">Catatan (Tanpa Data Identitas Pasien)</label>
+                <textarea
+                  id="pending-note"
+                  v-model="pendingForm.catatan"
+                  rows="2"
+                  class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+            </fieldset>
+          </template>
           <div class="flex justify-end gap-2 pt-2">
             <button
               type="button"
+              :disabled="submitting"
               class="rounded-lg border border-slate-300 px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
-              @click="showPendingModal = false"
+              @click="closeCreatePending"
             >
               Batal
             </button>
             <button
+              v-if="selectedClaim"
               type="submit"
               :disabled="submitting"
               class="rounded-lg bg-clinical-600 px-4 py-2 font-semibold text-white hover:bg-clinical-700 disabled:opacity-60"
@@ -1136,7 +2038,7 @@ function disputeStatusBadge(status: DisputeStatus): string {
       v-if="editingPending"
       class="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
     >
-      <div class="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
+      <div class="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-5 shadow-xl">
         <div class="flex items-center justify-between border-b border-slate-200 pb-3">
           <h3 class="text-sm font-bold text-slate-900">
             Update Pending · <span class="font-mono">{{ editingPending.no_sep }}</span>
@@ -1150,27 +2052,85 @@ function disputeStatusBadge(status: DisputeStatus): string {
           <div v-if="formError" class="rounded-lg bg-rose-50 px-3 py-2 text-rose-700">
             {{ formError }}
           </div>
-          <div>
-            <label class="block font-semibold text-slate-700">Hasil Tindak Lanjut *</label>
-            <select
-              v-model="pendingUpdateForm.hasil"
-              class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-            >
-              <option value="TERBUKA">TERBUKA</option>
-              <option value="LAYAK_PENUH">LAYAK_PENUH</option>
-              <option value="LAYAK_SEBAGIAN">LAYAK_SEBAGIAN</option>
-              <option value="DISPUTE">DISPUTE</option>
-              <option value="TIDAK_LAYAK">TIDAK_LAYAK</option>
-            </select>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label class="block font-semibold text-slate-700">Hasil Tindak Lanjut *</label>
+              <select
+                v-model="pendingUpdateForm.hasil"
+                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              >
+                <option value="TERBUKA">TERBUKA</option>
+                <option value="LAYAK_PENUH">LAYAK_PENUH</option>
+                <option value="LAYAK_SEBAGIAN">LAYAK_SEBAGIAN</option>
+                <option value="DISPUTE">DISPUTE</option>
+                <option value="TIDAK_LAYAK">TIDAK_LAYAK</option>
+              </select>
+            </div>
+            <div v-if="pendingUpdateForm.hasil !== 'TERBUKA'">
+              <label class="block font-semibold text-slate-700">Tanggal Selesai</label>
+              <input
+                v-model="pendingUpdateForm.tgl_selesai"
+                type="date"
+                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </div>
           </div>
-          <div v-if="pendingUpdateForm.hasil !== 'TERBUKA'">
-            <label class="block font-semibold text-slate-700">Tanggal Selesai</label>
-            <input
-              v-model="pendingUpdateForm.tgl_selesai"
-              type="date"
-              class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-            />
+
+          <div class="space-y-3 rounded-lg border border-teal-200/80 bg-teal-50/40 p-3">
+            <p class="text-[11px] font-bold uppercase tracking-wide text-teal-900">
+              Analisis Pencegahan &amp; Pembelajaran Tim
+            </p>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label class="block font-semibold text-slate-700">Jenis Pending</label>
+                <select
+                  v-model="pendingUpdateForm.jenis_pending"
+                  class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                >
+                  <option value="">— Belum diklasifikasi —</option>
+                  <option v-for="opt in jenisPendingOptions" :key="opt.code" :value="opt.code">
+                    {{ opt.label }}
+                  </option>
+                </select>
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700">Sumber Penyebab</label>
+                <select
+                  v-model="pendingUpdateForm.sumber_penyebab"
+                  class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                >
+                  <option value="">— Belum diklasifikasi —</option>
+                  <option v-for="opt in sumberPenyebabOptions" :key="opt.code" :value="opt.code">
+                    {{ opt.label }}
+                  </option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label class="block font-semibold text-slate-700">Titik Pencegahan Hulu</label>
+              <select
+                v-model="pendingUpdateForm.titik_pencegahan"
+                class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+              >
+                <option value="">— Belum diklasifikasi —</option>
+                <option v-for="opt in titikPencegahanOptions" :key="opt.code" :value="opt.code">
+                  {{ opt.label }}
+                </option>
+              </select>
+            </div>
+            <div>
+              <label class="block font-semibold text-slate-700">
+                Pelajaran untuk Tim (Non-Punitif · Tanpa PII)
+              </label>
+              <textarea
+                v-model="pendingUpdateForm.pelajaran_untuk_tim"
+                rows="2"
+                placeholder="Ringkas langkah pencegahan agar kasus serupa tidak terulang..."
+                class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+              />
+            </div>
           </div>
+
           <div>
             <label class="block font-semibold text-slate-700">Catatan</label>
             <textarea
@@ -1379,5 +2339,17 @@ function disputeStatusBadge(status: DisputeStatus): string {
         </form>
       </div>
     </div>
+
+    <!-- Modal: Reusable Excel (.xlsx) Import for Pending Tracker (Zero-PII) -->
+    <XlsxImportModal
+      :open="showImportModal"
+      title="Impor Tracker Pending (.xlsx)"
+      subtitle="Unggah file Tracker Pending format Bonus 2 (.xlsx, maks. 5 MB / 1.000 baris)."
+      template-label="Unduh Template Pending .xlsx"
+      :on-download-template="downloadPendingsTemplateXlsx"
+      :on-upload="importPendingsXlsx"
+      @close="showImportModal = false"
+      @imported="handlePendingsImported"
+    />
   </div>
 </template>

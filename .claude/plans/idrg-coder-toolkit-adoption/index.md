@@ -166,19 +166,19 @@ File migrasi:
 ### Phase 2: Modul B — Tracker Pending & Titik Pencegahan (D03 + Bonus 2 Excel Import/Export)
 **Tujuan**: Mengubah register pending eksisting menjadi alat analisis akar masalah & pencegahan hulu, lengkap dengan import/export `.xlsx` format Bonus 2 (Zero-PII).
 
-- [ ] **2.1 Backend Repository & Metrics D03**:
+- [x] **2.1 Backend Repository & Metrics D03**:
   - Perluas `ClaimPendingRecord` di `backend/internal/repository/repository.go`, `postgres_w2.go`, dan `memory_w2.go` dengan `JenisPending`, `SumberPenyebab`, `TitikPencegahan`, `PelajaranUntukTim`, dan `LamaPenyelesaianHari`.
   - Perluas `metrics.ComputeD03` (`backend/internal/metrics/d03_d04.go`) untuk menghasilkan agregat `ByTitikPencegahan`, `BySumberPenyebab` (Internal vs Eksternal), `ByJenisPending`, dan `AvgLamaPenyelesaianHari`.
-- [ ] **2.2 Backend Handlers & Bonus 2 `.xlsx` Endpoints**:
+- [x] **2.2 Backend Handlers & Bonus 2 `.xlsx` Endpoints**:
   - Perluas `CreatePending` & `PatchPending` di `backend/internal/handler/operational.go`.
   - Tambahkan `backend/internal/handler/pending_xlsx.go` (`ExportPendingsXLSX`, `DownloadPendingTemplateXLSX`, `ImportPendingsXLSX`) dan daftarkan di `router.go`.
   - Unit & integration tests di `handler_w2_test.go` + `pending_xlsx_test.go` (termasuk tes upload file berisi kolom `No. RM` untuk membuktikan Zero-PII auto-strip).
-- [ ] **2.3 Frontend `PendingUmurView.vue` & `frontend/src/types/casemix.ts` / `api.ts`**:
+- [x] **2.3 Frontend `PendingUmurView.vue` & `frontend/src/types/casemix.ts` / `api.ts`**:
   - Tambahkan field `Jenis Pending`, `Sumber Penyebab (Internal/Eksternal)`, `Titik Pencegahan`, dan `Pelajaran untuk Tim` pada modal Catat & Tindak Lanjut Pending (memanfaatkan `master_lists`).
   - Tambahkan kolom `Lama Selesai (Hari)` dan `Titik Pencegahan` pada tabel register pending.
   - Tambahkan visualisasi ringkas **"Distribusi Titik Pencegahan & Internal vs Eksternal"** (ECharts horizontal bar + badge rasio).
   - Tambahkan tombol **Unduh Template `.xlsx`**, **Impor `.xlsx`**, dan **Ekspor `.xlsx`** (dengan modal preview hasil impor & notifikasi Zero-PII).
-- [ ] **2.4 Acceptance Gate Phase 2**: Semua tes backend & frontend hijau; round-trip export -> edit -> import `.xlsx` lolos tanpa PII tersimpan; `KETUA_SMF` tetap terisolasi per SMF.
+- [x] **2.4 Acceptance Gate Phase 2**: Semua tes backend & frontend hijau; round-trip export -> edit -> import `.xlsx` lolos tanpa PII tersimpan; `KETUA_SMF` tetap terisolasi per SMF.
 
 ### Phase 3: Modul C — Format Query DPJP A/B/C, Guardrail Etika Netral & Cetak Lembar Query (D08)
 **Tujuan**: Menstandarkan kualitas query klarifikasi klinis ke DPJP sesuai Bonus 1 (Format A/B/C), mencegah *leading query* secara proaktif, dan memudahkan distribusi ke RME/DPJP.

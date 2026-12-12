@@ -29,17 +29,26 @@ func (r *PostgresRepository) ListPublicHolidays(ctx context.Context) ([]time.Tim
 	return out, rows.Err()
 }
 
+func (r *PostgresRepository) UpsertPublicHoliday(ctx context.Context, date time.Time, description string, actorID *int64) error {
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO public_holidays (holiday_date, description, is_national, created_by)
+		VALUES ($1::date, $2, FALSE, $3)
+		ON CONFLICT (holiday_date) DO UPDATE SET description = EXCLUDED.description
+	`, date.Format(time.DateOnly), description, actorID)
+	return err
+}
+
 func (r *PostgresRepository) LookupClaimBySEP(ctx context.Context, noSEP string) (*ClaimLookup, error) {
 	const q = `
 		SELECT no_sep, smf_code, jenis_rawat, kode_dpjp,
-		       COALESCE(ina_cbg_code, ''), COALESCE(severity_inacbg, ''), tarif_inacbg
+		       COALESCE(ina_cbg_code, ''), COALESCE(severity_inacbg, ''), tarif_inacbg, nilai_diajukan
 		FROM claims
 		WHERE no_sep = $1
 	`
 	var rec ClaimLookup
 	err := r.pool.QueryRow(ctx, q, noSEP).Scan(
 		&rec.NoSEP, &rec.SMFCode, &rec.JenisRawat, &rec.KodeDPJP,
-		&rec.INACBGCode, &rec.SeverityINACBG, &rec.TarifINACBG,
+		&rec.INACBGCode, &rec.SeverityINACBG, &rec.TarifINACBG, &rec.NilaiDiajukan,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -48,6 +57,37 @@ func (r *PostgresRepository) LookupClaimBySEP(ctx context.Context, noSEP string)
 		return nil, err
 	}
 	return &rec, nil
+}
+
+func (r *PostgresRepository) SearchPendingClaims(ctx context.Context, filter DashboardFilter, noSEP string) ([]PendingClaimOption, error) {
+	const q = `
+		SELECT no_sep, to_char(tgl_pulang, 'YYYY-MM-DD'), jenis_rawat, smf_code, status_klaim, nilai_diajukan
+		FROM claims
+		WHERE ($2 = '' OR smf_code = $2) AND (
+		    no_sep = NULLIF($1, '') OR (status_klaim = 'PENDING' AND (
+		        ($1 <> '' AND starts_with(no_sep, $1)) OR
+		        ($1 = '' AND tahun_pulang = $3 AND ($4::int IS NULL OR bulan_pulang = $4)
+		            AND ($5 = '' OR jenis_rawat = $5)
+		            AND NOT EXISTS (SELECT 1 FROM claim_pendings p WHERE p.no_sep = claims.no_sep))
+		    ))
+		)
+		ORDER BY (no_sep = $1) DESC, tgl_pulang DESC, no_sep ASC
+		LIMIT $6
+	`
+	rows, err := r.pool.Query(ctx, q, noSEP, filter.SMFCode, filter.Tahun, filter.Bulan, filter.JenisRawat, PendingClaimSearchLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]PendingClaimOption, 0, PendingClaimSearchLimit)
+	for rows.Next() {
+		var item PendingClaimOption
+		if err := rows.Scan(&item.NoSEP, &item.TglPulang, &item.JenisRawat, &item.SMFCode, &item.StatusKlaim, &item.NilaiDiajukan); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
 }
 
 func (r *PostgresRepository) QueryD03Inputs(ctx context.Context, filter DashboardFilter) ([]metrics.D03PendingItem, []metrics.D03DisputeItem, error) {
@@ -81,7 +121,10 @@ func (r *PostgresRepository) QueryD03Inputs(ctx context.Context, filter Dashboar
 
 	pQuery := `
 		SELECT p.kategori, p.penyebab, p.unit_asal, c.smf_code,
-		       p.nilai_klaim, p.tenggat_internal, p.tgl_selesai
+		       COALESCE(p.nilai_klaim, 0), p.nilai_klaim IS NULL,
+		       p.tgl_umpan_balik, p.tenggat_internal, p.tgl_selesai,
+		       COALESCE(p.jenis_pending, ''), COALESCE(p.sumber_penyebab, ''),
+		       COALESCE(p.titik_pencegahan, ''), p.lama_penyelesaian_hari
 		FROM claim_pendings p
 		JOIN claims c ON c.no_sep = p.no_sep
 	` + pWhere
@@ -94,7 +137,12 @@ func (r *PostgresRepository) QueryD03Inputs(ctx context.Context, filter Dashboar
 	var pendings []metrics.D03PendingItem
 	for pRows.Next() {
 		var it metrics.D03PendingItem
-		if err := pRows.Scan(&it.Kategori, &it.Penyebab, &it.UnitAsal, &it.SMFCode, &it.NilaiKlaim, &it.TenggatInternal, &it.TglSelesai); err != nil {
+		if err := pRows.Scan(
+			&it.Kategori, &it.Penyebab, &it.UnitAsal, &it.SMFCode,
+			&it.NilaiKlaim, &it.NominalMissing,
+			&it.TglUmpanBalik, &it.TenggatInternal, &it.TglSelesai,
+			&it.JenisPending, &it.SumberPenyebab, &it.TitikPencegahan, &it.LamaPenyelesaianHari,
+		); err != nil {
 			return nil, nil, err
 		}
 		pendings = append(pendings, it)
@@ -138,29 +186,16 @@ func (r *PostgresRepository) QueryD03Inputs(ctx context.Context, filter Dashboar
 }
 
 func (r *PostgresRepository) QueryD04Claims(ctx context.Context, filter DashboardFilter) ([]metrics.D04RawClaim, error) {
-	var conds []string
-	var args []any
-	idx := 1
-	if filter.JenisRawat == "RI" || filter.JenisRawat == "RJ" {
-		conds = append(conds, fmt.Sprintf("jenis_rawat = $%d", idx))
-		args = append(args, filter.JenisRawat)
-		idx++
-	}
-	if filter.SMFCode != "" {
-		conds = append(conds, fmt.Sprintf("smf_code = $%d", idx))
-		args = append(args, filter.SMFCode)
-		idx++
-	}
-	where := ""
-	if len(conds) > 0 {
-		where = " WHERE " + strings.Join(conds, " AND ")
+	where, args := buildClaimFilterClause(filter, "tahun_pulang", "bulan_pulang")
+	if where == "" {
+		where = " WHERE TRUE"
 	}
 	q := `
 		SELECT smf_code, tgl_pulang,
-		       COALESCE(SUM(jumlah_berkas), 0)::BIGINT,
-		       COALESCE(SUM(sum_tarif_inacbg), 0)::BIGINT
-		FROM mv_d04_claim_aging
+		       COUNT(*), COALESCE(SUM(tarif_inacbg), 0)::BIGINT
+		FROM claims
 	` + where + `
+		AND tgl_kirim_klaim IS NULL AND status_klaim = 'BELUM_KIRIM'
 		GROUP BY smf_code, tgl_pulang
 	`
 	rows, err := r.pool.Query(ctx, q, args...)
@@ -178,6 +213,22 @@ func (r *PostgresRepository) QueryD04Claims(ctx context.Context, filter Dashboar
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+func (r *PostgresRepository) QueryD03RegistrationCoverage(ctx context.Context, filter DashboardFilter) (D03RegistrationCoverage, error) {
+	where, args := buildClaimFilterClause(filter, "tahun_pulang", "bulan_pulang")
+	if where == "" {
+		where = " WHERE status_klaim = 'PENDING'"
+	} else {
+		where += " AND status_klaim = 'PENDING'"
+	}
+	var coverage D03RegistrationCoverage
+	err := r.pool.QueryRow(ctx, `
+		SELECT COUNT(*),
+		       COUNT(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM claim_pendings p WHERE p.no_sep = c.no_sep))
+		FROM claims c
+	`+where, args...).Scan(&coverage.PendingSEP, &coverage.WithoutRegisterSEP)
+	return coverage, err
 }
 
 func (r *PostgresRepository) QueryD05Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D05AuditRow, error) {
@@ -264,34 +315,30 @@ func (r *PostgresRepository) QueryD06D07Rows(ctx context.Context, filter Dashboa
 	return d06, d07, r7.Err()
 }
 
-func (r *PostgresRepository) QueryD08Queries(ctx context.Context, filter DashboardFilter) ([]metrics.D08QueryItem, error) {
-	var conds []string
-	var args []any
-	idx := 1
-	if filter.SMFCode != "" {
-		conds = append(conds, fmt.Sprintf("smf_code = $%d", idx))
-		args = append(args, filter.SMFCode)
-		idx++
+// dpjpPeriodPredicate also feeds the operational register so it marks carry-over cases consistently.
+func dpjpPeriodPredicate(tahun int, bulan *int, args []any) (string, []any) {
+	terms := []string{"TRUE"}
+	if tahun > 0 {
+		args = append(args, tahun)
+		terms = append(terms, fmt.Sprintf("EXTRACT(YEAR FROM waktu_query AT TIME ZONE 'Asia/Makassar') = $%d", len(args)))
 	}
-	if filter.Tahun > 0 {
-		conds = append(conds, fmt.Sprintf("(EXTRACT(YEAR FROM waktu_query AT TIME ZONE 'Asia/Makassar') = $%d OR waktu_jawab IS NULL)", idx))
-		args = append(args, filter.Tahun)
-		idx++
+	if bulan != nil {
+		args = append(args, *bulan)
+		terms = append(terms, fmt.Sprintf("EXTRACT(MONTH FROM waktu_query AT TIME ZONE 'Asia/Makassar') = $%d", len(args)))
 	}
-	if filter.Bulan != nil && *filter.Bulan >= 1 && *filter.Bulan <= 12 {
-		conds = append(conds, fmt.Sprintf("(EXTRACT(MONTH FROM waktu_query AT TIME ZONE 'Asia/Makassar') = $%d OR waktu_jawab IS NULL)", idx))
-		args = append(args, *filter.Bulan)
-		idx++
-	}
-	where := ""
-	if len(conds) > 0 {
-		where = " WHERE " + strings.Join(conds, " AND ")
-	}
+	return "(" + strings.Join(terms, " AND ") + ")", args
+}
 
+func (r *PostgresRepository) QueryD08Queries(ctx context.Context, filter DashboardFilter) ([]metrics.D08QueryItem, error) {
+	period, args := dpjpPeriodPredicate(filter.Tahun, filter.Bulan, nil)
+	where := " WHERE (" + period + " OR waktu_jawab IS NULL)"
+	if filter.SMFCode != "" {
+		args = append(args, filter.SMFCode)
+		where += fmt.Sprintf(" AND smf_code = $%d", len(args))
+	}
 	q := `
-		SELECT kode_dpjp, smf_code, waktu_query, waktu_jawab, durasi_jam::float8, kode_berubah
-		FROM dpjp_queries
-	` + where
+		SELECT kode_dpjp, smf_code, waktu_query, waktu_jawab, durasi_jam::float8, kode_berubah, NOT ` + period + `
+		FROM dpjp_queries` + where
 	rows, err := r.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -301,7 +348,7 @@ func (r *PostgresRepository) QueryD08Queries(ctx context.Context, filter Dashboa
 	var out []metrics.D08QueryItem
 	for rows.Next() {
 		var it metrics.D08QueryItem
-		if err := rows.Scan(&it.KodeDPJP, &it.SMFCode, &it.WaktuQuery, &it.WaktuJawab, &it.DurasiJam, &it.KodeBerubah); err != nil {
+		if err := rows.Scan(&it.KodeDPJP, &it.SMFCode, &it.WaktuQuery, &it.WaktuJawab, &it.DurasiJam, &it.KodeBerubah, &it.OutsidePeriod); err != nil {
 			return nil, err
 		}
 		out = append(out, it)
@@ -328,6 +375,16 @@ func (r *PostgresRepository) ListClaimPendings(ctx context.Context, filter Opera
 		args = append(args, filter.NoSEP)
 		idx++
 	}
+	if filter.Tahun > 0 {
+		conds = append(conds, fmt.Sprintf("EXTRACT(YEAR FROM p.tgl_umpan_balik) = $%d", idx))
+		args = append(args, filter.Tahun)
+		idx++
+	}
+	if filter.Bulan != nil && *filter.Bulan >= 1 && *filter.Bulan <= 12 {
+		conds = append(conds, fmt.Sprintf("EXTRACT(MONTH FROM p.tgl_umpan_balik) = $%d", idx))
+		args = append(args, *filter.Bulan)
+		idx++
+	}
 	where := ""
 	if len(conds) > 0 {
 		where = " WHERE " + strings.Join(conds, " AND ")
@@ -338,7 +395,10 @@ func (r *PostgresRepository) ListClaimPendings(ctx context.Context, filter Opera
 		       to_char(p.tenggat_internal, 'YYYY-MM-DD'),
 		       to_char(p.tenggat_telaah_dpjp, 'YYYY-MM-DD'),
 		       to_char(p.tgl_selesai, 'YYYY-MM-DD'),
-		       p.hasil, COALESCE(p.catatan, ''), p.created_by, p.created_at, p.updated_at
+		       p.hasil, COALESCE(p.catatan, ''),
+		       p.jenis_pending, p.sumber_penyebab, p.titik_pencegahan,
+		       COALESCE(p.pelajaran_untuk_tim, ''), p.lama_penyelesaian_hari,
+		       p.created_by, p.created_at, p.updated_at
 		FROM claim_pendings p
 		JOIN claims c ON c.no_sep = p.no_sep
 	` + where + ` ORDER BY p.id DESC`
@@ -355,7 +415,10 @@ func (r *PostgresRepository) ListClaimPendings(ctx context.Context, filter Opera
 			&rec.ID, &rec.NoSEP, &rec.SMFCode, &rec.TglUmpanBalik,
 			&rec.Kategori, &rec.Penyebab, &rec.UnitAsal, &rec.NilaiKlaim, &rec.PICUserID, &rec.PICName,
 			&rec.TenggatInternal, &rec.TenggatTelaahDPJP, &rec.TglSelesai,
-			&rec.Hasil, &rec.Catatan, &rec.CreatedBy, &rec.CreatedAt, &rec.UpdatedAt,
+			&rec.Hasil, &rec.Catatan,
+			&rec.JenisPending, &rec.SumberPenyebab, &rec.TitikPencegahan,
+			&rec.PelajaranUntukTim, &rec.LamaPenyelesaianHari,
+			&rec.CreatedBy, &rec.CreatedAt, &rec.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -371,7 +434,10 @@ func (r *PostgresRepository) GetClaimPendingByID(ctx context.Context, id int64, 
 		       to_char(p.tenggat_internal, 'YYYY-MM-DD'),
 		       to_char(p.tenggat_telaah_dpjp, 'YYYY-MM-DD'),
 		       to_char(p.tgl_selesai, 'YYYY-MM-DD'),
-		       p.hasil, COALESCE(p.catatan, ''), p.created_by, p.created_at, p.updated_at
+		       p.hasil, COALESCE(p.catatan, ''),
+		       p.jenis_pending, p.sumber_penyebab, p.titik_pencegahan,
+		       COALESCE(p.pelajaran_untuk_tim, ''), p.lama_penyelesaian_hari,
+		       p.created_by, p.created_at, p.updated_at
 		FROM claim_pendings p
 		JOIN claims c ON c.no_sep = p.no_sep
 		WHERE p.id = $1
@@ -381,7 +447,10 @@ func (r *PostgresRepository) GetClaimPendingByID(ctx context.Context, id int64, 
 		&rec.ID, &rec.NoSEP, &rec.SMFCode, &rec.TglUmpanBalik,
 		&rec.Kategori, &rec.Penyebab, &rec.UnitAsal, &rec.NilaiKlaim, &rec.PICUserID, &rec.PICName,
 		&rec.TenggatInternal, &rec.TenggatTelaahDPJP, &rec.TglSelesai,
-		&rec.Hasil, &rec.Catatan, &rec.CreatedBy, &rec.CreatedAt, &rec.UpdatedAt,
+		&rec.Hasil, &rec.Catatan,
+		&rec.JenisPending, &rec.SumberPenyebab, &rec.TitikPencegahan,
+		&rec.PelajaranUntukTim, &rec.LamaPenyelesaianHari,
+		&rec.CreatedBy, &rec.CreatedAt, &rec.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -398,9 +467,10 @@ func (r *PostgresRepository) CreateClaimPending(ctx context.Context, rec ClaimPe
 		INSERT INTO claim_pendings (
 			no_sep, tgl_umpan_balik, kategori, penyebab, unit_asal, nilai_klaim,
 			pic_user_id, pic_name, tenggat_internal, tenggat_telaah_dpjp, tgl_selesai,
-			hasil, catatan, created_by
-		) VALUES ($1,$2::date,$3,$4,$5,$6,$7,$8,$9::date,$10::date,$11::date,$12,$13,$14)
-		RETURNING id, created_at, updated_at
+			hasil, catatan, jenis_pending, sumber_penyebab, titik_pencegahan,
+			pelajaran_untuk_tim, created_by
+		) VALUES ($1,$2::date,$3,$4,$5,$6,$7,$8,$9::date,$10::date,$11::date,$12,$13,$14,$15,$16,NULLIF($17, ''),$18)
+		RETURNING id, lama_penyelesaian_hari, created_at, updated_at
 	`
 	if rec.Hasil == "" {
 		rec.Hasil = "TERBUKA"
@@ -408,8 +478,9 @@ func (r *PostgresRepository) CreateClaimPending(ctx context.Context, rec ClaimPe
 	err := r.pool.QueryRow(ctx, q,
 		rec.NoSEP, rec.TglUmpanBalik, rec.Kategori, rec.Penyebab, rec.UnitAsal, rec.NilaiKlaim,
 		rec.PICUserID, rec.PICName, rec.TenggatInternal, rec.TenggatTelaahDPJP, rec.TglSelesai,
-		rec.Hasil, rec.Catatan, rec.CreatedBy,
-	).Scan(&rec.ID, &rec.CreatedAt, &rec.UpdatedAt)
+		rec.Hasil, rec.Catatan, rec.JenisPending, rec.SumberPenyebab, rec.TitikPencegahan,
+		rec.PelajaranUntukTim, rec.CreatedBy,
+	).Scan(&rec.ID, &rec.LamaPenyelesaianHari, &rec.CreatedAt, &rec.UpdatedAt)
 	if err != nil {
 		return ClaimPendingRecord{}, err
 	}
@@ -423,11 +494,21 @@ func (r *PostgresRepository) UpdateClaimPending(ctx context.Context, rec ClaimPe
 			hasil = $3,
 			catatan = $4,
 			pic_name = $5,
+			penyebab = $6,
+			unit_asal = $7,
+			jenis_pending = $8,
+			sumber_penyebab = $9,
+			titik_pencegahan = $10,
+			pelajaran_untuk_tim = NULLIF($11, ''),
 			updated_at = NOW()
 		WHERE id = $1
-		RETURNING updated_at
+		RETURNING lama_penyelesaian_hari, updated_at
 	`
-	err := r.pool.QueryRow(ctx, q, rec.ID, rec.TglSelesai, rec.Hasil, rec.Catatan, rec.PICName).Scan(&rec.UpdatedAt)
+	err := r.pool.QueryRow(ctx, q,
+		rec.ID, rec.TglSelesai, rec.Hasil, rec.Catatan, rec.PICName,
+		rec.Penyebab, rec.UnitAsal, rec.JenisPending, rec.SumberPenyebab,
+		rec.TitikPencegahan, rec.PelajaranUntukTim,
+	).Scan(&rec.LamaPenyelesaianHari, &rec.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ClaimPendingRecord{}, ErrNotFound
 	}
@@ -558,13 +639,12 @@ func (r *PostgresRepository) ListDPJPQueries(ctx context.Context, filter Operati
 		args = append(args, filter.NoSEP)
 		idx++
 	}
-	where := ""
-	if len(conds) > 0 {
-		where = " WHERE " + strings.Join(conds, " AND ")
-	}
+	period, args := dpjpPeriodPredicate(filter.Tahun, filter.Bulan, args)
+	conds = append(conds, "("+period+" OR waktu_jawab IS NULL)")
+	where := " WHERE " + strings.Join(conds, " AND ")
 	q := `
 		SELECT id, no_sep, waktu_query, smf_code, kode_dpjp, isu,
-		       waktu_jawab, kode_berubah, durasi_jam::float8, created_by, created_at, updated_at
+		       waktu_jawab, kode_berubah, durasi_jam::float8, created_by, created_at, updated_at, NOT ` + period + `
 		FROM dpjp_queries
 	` + where + ` ORDER BY id DESC`
 	rows, err := r.pool.Query(ctx, q, args...)
@@ -578,7 +658,7 @@ func (r *PostgresRepository) ListDPJPQueries(ctx context.Context, filter Operati
 		var rec DPJPQueryRecord
 		if err := rows.Scan(
 			&rec.ID, &rec.NoSEP, &rec.WaktuQuery, &rec.SMFCode, &rec.KodeDPJP, &rec.Isu,
-			&rec.WaktuJawab, &rec.KodeBerubah, &rec.DurasiJam, &rec.CreatedBy, &rec.CreatedAt, &rec.UpdatedAt,
+			&rec.WaktuJawab, &rec.KodeBerubah, &rec.DurasiJam, &rec.CreatedBy, &rec.CreatedAt, &rec.UpdatedAt, &rec.OutsidePeriod,
 		); err != nil {
 			return nil, err
 		}
@@ -609,7 +689,7 @@ func (r *PostgresRepository) GetDPJPQueryByID(ctx context.Context, id int64, sla
 	return &rec, nil
 }
 
-func (r *PostgresRepository) CreateDPJPQuery(ctx context.Context, rec DPJPQueryRecord) (DPJPQueryRecord, error) {
+func (r *PostgresRepository) CreateDPJPQuery(ctx context.Context, rec DPJPQueryRecord, slaHours int) (DPJPQueryRecord, error) {
 	const q = `
 		INSERT INTO dpjp_queries (no_sep, waktu_query, smf_code, kode_dpjp, isu, waktu_jawab, kode_berubah, created_by)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
@@ -624,7 +704,7 @@ func (r *PostgresRepository) CreateDPJPQuery(ctx context.Context, rec DPJPQueryR
 	if err != nil {
 		return DPJPQueryRecord{}, err
 	}
-	return enrichDPJPQuery(rec, 48), nil
+	return enrichDPJPQuery(rec, slaHours), nil
 }
 
 func (r *PostgresRepository) UpdateDPJPQuery(ctx context.Context, rec DPJPQueryRecord, slaHours int) (DPJPQueryRecord, error) {

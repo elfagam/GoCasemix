@@ -3,8 +3,10 @@ package repository
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/rsas/gocasemix/backend/internal/calendar"
 	"github.com/rsas/gocasemix/backend/internal/metrics"
 )
 
@@ -55,6 +57,11 @@ func (r *MemoryRepository) seedWave2Defaults(now time.Time) {
 
 	// Seed claim_pendings (1 open overdue MEDIS, 1 open on-time KODING)
 	telaah := now.AddDate(0, 0, -7).Format("2006-01-02")
+	jpBedaTafsir := "BEDA_TAFSIR"
+	jpDiagnosis := "DIAGNOSIS"
+	spInternal := "INTERNAL"
+	tpQueryDPJP := "QUERY_DPJP"
+	tpDiagnosis := "PEMILIHAN_DIAGNOSIS"
 	r.pendings = []ClaimPendingRecord{
 		{
 			ID:                r.nextID(),
@@ -64,29 +71,37 @@ func (r *MemoryRepository) seedWave2Defaults(now time.Time) {
 			Kategori:          "MEDIS",
 			Penyebab:          "INDIKASI_RANAP",
 			UnitAsal:          "RAWAT_INAP",
-			NilaiKlaim:        12000000,
+			NilaiKlaim:        pendingNominal(12000000),
 			PICName:           "dr. Bedah PIC",
 			TenggatInternal:   now.AddDate(0, 0, -3).Format("2006-01-02"),
 			TenggatTelaahDPJP: &telaah,
 			Hasil:             "TERBUKA",
 			Catatan:           "Menunggu klarifikasi indikasi rawat inap DPJP",
+			JenisPending:      &jpBedaTafsir,
+			SumberPenyebab:    &spInternal,
+			TitikPencegahan:   &tpQueryDPJP,
+			PelajaranUntukTim: "Lakukan query klarifikasi indikasi ranap sebelum klaim dikirim.",
 			CreatedAt:         now,
 			UpdatedAt:         now,
 		},
 		{
-			ID:              r.nextID(),
-			NoSEP:           "1801R0010127V000001",
-			SMFCode:         "PENYAKIT_DALAM",
-			TglUmpanBalik:   now.AddDate(0, 0, -1).Format("2006-01-02"),
-			Kategori:        "KODING",
-			Penyebab:        "KODE_DIAGNOSIS",
-			UnitAsal:        "CASEMIX",
-			NilaiKlaim:      8500000,
-			PICName:         "Koder Casemix 01",
-			TenggatInternal: now.AddDate(0, 0, 3).Format("2006-01-02"),
-			Hasil:           "TERBUKA",
-			CreatedAt:       now,
-			UpdatedAt:       now,
+			ID:                r.nextID(),
+			NoSEP:             "1801R0010127V000001",
+			SMFCode:           "PENYAKIT_DALAM",
+			TglUmpanBalik:     now.AddDate(0, 0, -1).Format("2006-01-02"),
+			Kategori:          "KODING",
+			Penyebab:          "KODE_DIAGNOSIS",
+			UnitAsal:          "CASEMIX",
+			NilaiKlaim:        pendingNominal(8500000),
+			PICName:           "Koder Casemix 01",
+			TenggatInternal:   now.AddDate(0, 0, 3).Format("2006-01-02"),
+			Hasil:             "TERBUKA",
+			JenisPending:      &jpDiagnosis,
+			SumberPenyebab:    &spInternal,
+			TitikPencegahan:   &tpDiagnosis,
+			PelajaranUntukTim: "Pastikan diagnosis utama sesuai sebab utama dirawat dan didukung penunjang.",
+			CreatedAt:         now,
+			UpdatedAt:         now,
 		},
 	}
 
@@ -171,6 +186,18 @@ func (r *MemoryRepository) ListPublicHolidays(_ context.Context) ([]time.Time, e
 	return out, nil
 }
 
+func (r *MemoryRepository) UpsertPublicHoliday(_ context.Context, date time.Time, _ string, _ *int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, existing := range r.publicHolidays {
+		if existing.Format(time.DateOnly) == date.Format(time.DateOnly) {
+			return nil
+		}
+	}
+	r.publicHolidays = append(r.publicHolidays, date)
+	return nil
+}
+
 func (r *MemoryRepository) LookupClaimBySEP(_ context.Context, noSEP string) (*ClaimLookup, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -186,7 +213,55 @@ func (r *MemoryRepository) LookupClaimBySEP(_ context.Context, noSEP string) (*C
 		INACBGCode:     c.INACBGCode,
 		SeverityINACBG: c.SeverityINACBG,
 		TarifINACBG:    c.TarifINACBG,
+		NilaiDiajukan:  pendingNominal(c.NilaiDiajukan),
 	}, nil
+}
+
+func pendingNominal(amount int64) *int64 {
+	if amount <= 0 {
+		return nil
+	}
+	return &amount
+}
+
+func (r *MemoryRepository) SearchPendingClaims(_ context.Context, filter DashboardFilter, noSEP string) ([]PendingClaimOption, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	items := make([]PendingClaimOption, 0)
+	registered := make(map[string]bool)
+	if noSEP == "" {
+		for _, p := range r.pendings {
+			registered[p.NoSEP] = true
+		}
+	}
+	for _, c := range r.claims {
+		if filter.SMFCode != "" && c.SMFCode != filter.SMFCode {
+			continue
+		}
+		if noSEP == "" {
+			if c.StatusKlaim != "PENDING" || registered[c.NoSEP] || c.TglPulang.Year() != filter.Tahun ||
+				(filter.Bulan != nil && int(c.TglPulang.Month()) != *filter.Bulan) ||
+				(filter.JenisRawat != "" && c.JenisRawat != filter.JenisRawat) {
+				continue
+			}
+		} else if c.NoSEP != noSEP && (c.StatusKlaim != "PENDING" || !strings.HasPrefix(c.NoSEP, noSEP)) {
+			continue
+		}
+		items = append(items, PendingClaimOption{
+			NoSEP: c.NoSEP, TglPulang: c.TglPulang.Format(time.DateOnly), JenisRawat: c.JenisRawat,
+			SMFCode: c.SMFCode, StatusKlaim: c.StatusKlaim, NilaiDiajukan: pendingNominal(c.NilaiDiajukan),
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].NoSEP == noSEP || items[j].NoSEP == noSEP {
+			return items[i].NoSEP == noSEP
+		}
+		if items[i].TglPulang != items[j].TglPulang {
+			return items[i].TglPulang > items[j].TglPulang
+		}
+		return items[i].NoSEP < items[j].NoSEP
+	})
+	return items[:min(len(items), PendingClaimSearchLimit)], nil
 }
 
 func parseDateStr(s string) (time.Time, bool) {
@@ -219,6 +294,7 @@ func (r *MemoryRepository) QueryD03Inputs(_ context.Context, filter DashboardFil
 				continue
 			}
 		}
+		tglUmpanBalik, _ := parseDateStr(p.TglUmpanBalik)
 		tenggat, _ := parseDateStr(p.TenggatInternal)
 		var selesai *time.Time
 		if p.TglSelesai != nil && *p.TglSelesai != "" {
@@ -226,15 +302,31 @@ func (r *MemoryRepository) QueryD03Inputs(_ context.Context, filter DashboardFil
 				selesai = &ts
 			}
 		}
-		pendings = append(pendings, metrics.D03PendingItem{
-			Kategori:        p.Kategori,
-			Penyebab:        p.Penyebab,
-			UnitAsal:        p.UnitAsal,
-			SMFCode:         p.SMFCode,
-			NilaiKlaim:      p.NilaiKlaim,
-			TenggatInternal: tenggat,
-			TglSelesai:      selesai,
-		})
+		enriched := enrichPendingOverdue(p, time.Now().UTC())
+		item := metrics.D03PendingItem{
+			Kategori:             p.Kategori,
+			Penyebab:             p.Penyebab,
+			UnitAsal:             p.UnitAsal,
+			SMFCode:              p.SMFCode,
+			NominalMissing:       p.NilaiKlaim == nil,
+			TglUmpanBalik:        tglUmpanBalik,
+			TenggatInternal:      tenggat,
+			TglSelesai:           selesai,
+			LamaPenyelesaianHari: enriched.LamaPenyelesaianHari,
+		}
+		if p.JenisPending != nil {
+			item.JenisPending = *p.JenisPending
+		}
+		if p.SumberPenyebab != nil {
+			item.SumberPenyebab = *p.SumberPenyebab
+		}
+		if p.TitikPencegahan != nil {
+			item.TitikPencegahan = *p.TitikPencegahan
+		}
+		if p.NilaiKlaim != nil {
+			item.NilaiKlaim = *p.NilaiKlaim
+		}
+		pendings = append(pendings, item)
 	}
 
 	var disputes []metrics.D03DisputeItem
@@ -280,6 +372,26 @@ func (r *MemoryRepository) QueryD04Claims(_ context.Context, filter DashboardFil
 		})
 	}
 	return out, nil
+}
+
+func (r *MemoryRepository) QueryD03RegistrationCoverage(_ context.Context, filter DashboardFilter) (D03RegistrationCoverage, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	registered := make(map[string]struct{}, len(r.pendings))
+	for _, item := range r.pendings {
+		registered[item.NoSEP] = struct{}{}
+	}
+	var coverage D03RegistrationCoverage
+	for _, claim := range r.claims {
+		if claim.StatusKlaim != "PENDING" || !matchesClaimFilter(claim, filter) {
+			continue
+		}
+		coverage.PendingSEP++
+		if _, found := registered[claim.NoSEP]; !found {
+			coverage.WithoutRegisterSEP++
+		}
+	}
+	return coverage, nil
 }
 
 func (r *MemoryRepository) QueryD05Rows(_ context.Context, filter DashboardFilter) ([]metrics.D05AuditRow, error) {
@@ -353,6 +465,11 @@ func (r *MemoryRepository) QueryD06D07Rows(_ context.Context, filter DashboardFi
 	return d06Rows, d07Rows, nil
 }
 
+func dpjpInPeriod(askedAt time.Time, tahun int, bulan *int) bool {
+	local := askedAt.In(calendar.WITA)
+	return (tahun == 0 || local.Year() == tahun) && (bulan == nil || int(local.Month()) == *bulan)
+}
+
 func (r *MemoryRepository) QueryD08Queries(_ context.Context, filter DashboardFilter) ([]metrics.D08QueryItem, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -362,19 +479,18 @@ func (r *MemoryRepository) QueryD08Queries(_ context.Context, filter DashboardFi
 		if filter.SMFCode != "" && q.SMFCode != filter.SMFCode {
 			continue
 		}
-		if filter.Tahun > 0 && q.WaktuQuery.Year() != filter.Tahun && q.WaktuJawab != nil {
-			continue
-		}
-		if filter.Bulan != nil && int(q.WaktuQuery.Month()) != *filter.Bulan && q.WaktuJawab != nil {
+		inPeriod := dpjpInPeriod(q.WaktuQuery, filter.Tahun, filter.Bulan)
+		if !inPeriod && q.WaktuJawab != nil {
 			continue
 		}
 		out = append(out, metrics.D08QueryItem{
-			KodeDPJP:    q.KodeDPJP,
-			SMFCode:     q.SMFCode,
-			WaktuQuery:  q.WaktuQuery,
-			WaktuJawab:  q.WaktuJawab,
-			DurasiJam:   q.DurasiJam,
-			KodeBerubah: q.KodeBerubah,
+			KodeDPJP:      q.KodeDPJP,
+			SMFCode:       q.SMFCode,
+			WaktuQuery:    q.WaktuQuery,
+			WaktuJawab:    q.WaktuJawab,
+			DurasiJam:     q.DurasiJam,
+			KodeBerubah:   q.KodeBerubah,
+			OutsidePeriod: !inPeriod,
 		})
 	}
 	return out, nil
@@ -390,6 +506,14 @@ func enrichPendingOverdue(p ClaimPendingRecord, asOfDate time.Time) ClaimPending
 	}
 	if ok {
 		p.IsOverdue = metrics.IsPendingOverdue(tenggat, selesai, asOfDate)
+	}
+	if selesai != nil {
+		if umpanBalik, okU := parseDateStr(p.TglUmpanBalik); okU {
+			days := int(selesai.Sub(umpanBalik).Hours() / 24)
+			p.LamaPenyelesaianHari = &days
+		}
+	} else {
+		p.LamaPenyelesaianHari = nil
 	}
 	return p
 }
@@ -408,6 +532,16 @@ func (r *MemoryRepository) ListClaimPendings(_ context.Context, filter Operation
 		}
 		if filter.NoSEP != "" && p.NoSEP != filter.NoSEP {
 			continue
+		}
+		if filter.Tahun > 0 || filter.Bulan != nil {
+			if t, ok := parseDateStr(p.TglUmpanBalik); ok {
+				if filter.Tahun > 0 && t.Year() != filter.Tahun {
+					continue
+				}
+				if filter.Bulan != nil && int(t.Month()) != *filter.Bulan {
+					continue
+				}
+			}
 		}
 		out = append(out, enrichPendingOverdue(p, asOfDate))
 	}
@@ -529,7 +663,7 @@ func enrichDPJPQuery(q DPJPQueryRecord, slaHours int) DPJPQueryRecord {
 	if q.WaktuJawab != nil {
 		dur := metrics.ComputeQueryDurationHours(q.WaktuQuery, *q.WaktuJawab)
 		q.DurasiJam = &dur
-		ok := dur <= float64(slaHours)
+		ok := metrics.QueryWithinSLA(q.WaktuQuery, *q.WaktuJawab, slaHours)
 		q.TepatWaktu48j = &ok
 	}
 	return q
@@ -546,6 +680,11 @@ func (r *MemoryRepository) ListDPJPQueries(_ context.Context, filter Operational
 		if filter.NoSEP != "" && q.NoSEP != filter.NoSEP {
 			continue
 		}
+		inPeriod := dpjpInPeriod(q.WaktuQuery, filter.Tahun, filter.Bulan)
+		if !inPeriod && q.WaktuJawab != nil {
+			continue
+		}
+		q.OutsidePeriod = !inPeriod
 		out = append(out, enrichDPJPQuery(q, slaHours))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
@@ -564,7 +703,7 @@ func (r *MemoryRepository) GetDPJPQueryByID(_ context.Context, id int64, slaHour
 	return nil, ErrNotFound
 }
 
-func (r *MemoryRepository) CreateDPJPQuery(_ context.Context, rec DPJPQueryRecord) (DPJPQueryRecord, error) {
+func (r *MemoryRepository) CreateDPJPQuery(_ context.Context, rec DPJPQueryRecord, slaHours int) (DPJPQueryRecord, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now().UTC()
@@ -574,7 +713,7 @@ func (r *MemoryRepository) CreateDPJPQuery(_ context.Context, rec DPJPQueryRecor
 	if rec.WaktuQuery.IsZero() {
 		rec.WaktuQuery = now
 	}
-	rec = enrichDPJPQuery(rec, 48)
+	rec = enrichDPJPQuery(rec, slaHours)
 	r.dpjpQueries = append(r.dpjpQueries, rec)
 	return rec, nil
 }

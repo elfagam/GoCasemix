@@ -474,6 +474,23 @@ export interface ClaimSummary {
 /** D03 — Klaim Pending per Kategori/Penyebab & Ringkasan Dispute */
 export type PendingKategori = 'ADMINISTRASI' | 'KODING' | 'MEDIS'
 
+export type PendingJenis =
+  | 'KEKURANGAN_DOKUMEN'
+  | 'DIAGNOSIS'
+  | 'PROSEDUR'
+  | 'ADMINISTRASI'
+  | 'BEDA_TAFSIR'
+
+export type PendingSumberPenyebab = 'INTERNAL' | 'EKSTERNAL'
+
+export type PendingTitikPencegahan =
+  | 'CEK_KELENGKAPAN_BERKAS'
+  | 'PEMILIHAN_DIAGNOSIS'
+  | 'QUERY_DPJP'
+  | 'KESEPAKATAN_TIM'
+  | 'INPUT_SISTEM'
+  | 'LAINNYA'
+
 export type PendingHasil =
   | 'TERBUKA'
   | 'LAYAK_PENUH'
@@ -507,6 +524,24 @@ export interface D03TopCause {
   nominal: number
 }
 
+export interface D03TitikPencegahanMetric {
+  titik_pencegahan: PendingTitikPencegahan | string
+  count: number
+  nominal: number
+}
+
+export interface D03SumberPenyebabMetric {
+  sumber_penyebab: PendingSumberPenyebab | string
+  count: number
+  nominal: number
+}
+
+export interface D03JenisPendingMetric {
+  jenis_pending: PendingJenis | string
+  count: number
+  nominal: number
+}
+
 export interface D03Result {
   as_of_date: string
   total_pending_count: number
@@ -516,6 +551,10 @@ export interface D03Result {
   open_pending_count: number
   by_category: D03CategoryMetric[]
   top_causes: D03TopCause[]
+  by_titik_pencegahan?: D03TitikPencegahanMetric[]
+  by_sumber_penyebab?: D03SumberPenyebabMetric[]
+  by_jenis_pending?: D03JenisPendingMetric[]
+  avg_lama_penyelesaian_hari?: number | null
   total_dispute_count: number
   open_dispute_over_60d_count: number
 }
@@ -754,6 +793,11 @@ export interface ClaimPending {
   tgl_selesai?: string | null
   hasil: PendingHasil
   catatan?: string | null
+  jenis_pending?: PendingJenis | null
+  sumber_penyebab?: PendingSumberPenyebab | null
+  titik_pencegahan?: PendingTitikPencegahan | null
+  pelajaran_untuk_tim?: string | null
+  lama_penyelesaian_hari?: number | null
   is_overdue?: boolean
   created_at?: string
   updated_at?: string
@@ -778,6 +822,10 @@ export interface CreatePendingPayload {
   pic_user_id?: number
   pic_name: string
   catatan?: string
+  jenis_pending?: PendingJenis | null
+  sumber_penyebab?: PendingSumberPenyebab | null
+  titik_pencegahan?: PendingTitikPencegahan | null
+  pelajaran_untuk_tim?: string
 }
 
 export interface UpdatePendingPayload {
@@ -787,6 +835,22 @@ export interface UpdatePendingPayload {
   unit_asal?: string
   pic_name?: string
   catatan?: string
+  jenis_pending?: PendingJenis | null
+  sumber_penyebab?: PendingSumberPenyebab | null
+  titik_pencegahan?: PendingTitikPencegahan | null
+  pelajaran_untuk_tim?: string | null
+}
+
+export interface XlsxRowError {
+  row: number
+  message: string
+}
+
+export interface XlsxImportResult {
+  imported: number
+  skipped: number
+  pii_columns_stripped: string[]
+  row_errors: XlsxRowError[]
 }
 
 export interface ClaimDispute {

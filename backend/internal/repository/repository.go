@@ -11,9 +11,11 @@ import (
 )
 
 var (
-	ErrNotFound     = errors.New("record not found")
-	ErrConflict     = errors.New("record conflict")
-	ErrInvalidState = errors.New("invalid state transition")
+	ErrNotFound                   = errors.New("record not found")
+	ErrConflict                   = errors.New("record conflict")
+	ErrInvalidState               = errors.New("invalid state transition")
+	ErrPaidReconciliationItem     = errors.New("paid reconciliation item is protected")
+	ErrReconciliationItemIdentity = errors.New("invalid reconciliation item identity")
 )
 
 // UserRecord represents a row in the users table (Zero PII — system account only).
@@ -69,6 +71,12 @@ type DashboardFilter struct {
 	SMFCode    string // enforced for KETUA_SMF
 }
 
+// D03RegistrationCoverage compares current BPJS status with the operational register.
+type D03RegistrationCoverage struct {
+	PendingSEP         int64 `json:"pending_sep"`
+	WithoutRegisterSEP int64 `json:"without_register_sep"`
+}
+
 // OperationalFilter carries query filters for Wave 2 operational CRUD endpoints.
 type OperationalFilter struct {
 	SMFCode string
@@ -87,29 +95,47 @@ type ClaimLookup struct {
 	INACBGCode     string
 	SeverityINACBG string
 	TarifINACBG    int64
+	NilaiDiajukan  *int64
 }
+
+// PendingClaimOption contains synchronized claim data safe to show in the pending form.
+type PendingClaimOption struct {
+	NoSEP         string `json:"no_sep"`
+	TglPulang     string `json:"tgl_pulang"`
+	JenisRawat    string `json:"jenis_rawat"`
+	SMFCode       string `json:"smf_code"`
+	StatusKlaim   string `json:"status_klaim"`
+	NilaiDiajukan *int64 `json:"nilai_diajukan"`
+}
+
+const PendingClaimSearchLimit = 15
 
 // ClaimPendingRecord represents a row in claim_pendings (Zero PII, int64 rupiah).
 type ClaimPendingRecord struct {
-	ID                int64     `json:"id"`
-	NoSEP             string    `json:"no_sep"`
-	SMFCode           string    `json:"smf_code"`
-	TglUmpanBalik     string    `json:"tgl_umpan_balik"`
-	Kategori          string    `json:"kategori"`
-	Penyebab          string    `json:"penyebab"`
-	UnitAsal          string    `json:"unit_asal"`
-	NilaiKlaim        int64     `json:"nilai_klaim"`
-	PICUserID         *int64    `json:"pic_user_id,omitempty"`
-	PICName           string    `json:"pic_name"`
-	TenggatInternal   string    `json:"tenggat_internal"`
-	TenggatTelaahDPJP *string   `json:"tenggat_telaah_dpjp,omitempty"`
-	TglSelesai        *string   `json:"tgl_selesai,omitempty"`
-	Hasil             string    `json:"hasil"`
-	Catatan           string    `json:"catatan,omitempty"`
-	IsOverdue         bool      `json:"is_overdue"`
-	CreatedBy         *int64    `json:"created_by,omitempty"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	ID                   int64     `json:"id"`
+	NoSEP                string    `json:"no_sep"`
+	SMFCode              string    `json:"smf_code"`
+	TglUmpanBalik        string    `json:"tgl_umpan_balik"`
+	Kategori             string    `json:"kategori"`
+	Penyebab             string    `json:"penyebab"`
+	UnitAsal             string    `json:"unit_asal"`
+	NilaiKlaim           *int64    `json:"nilai_klaim"`
+	PICUserID            *int64    `json:"pic_user_id,omitempty"`
+	PICName              string    `json:"pic_name"`
+	TenggatInternal      string    `json:"tenggat_internal"`
+	TenggatTelaahDPJP    *string   `json:"tenggat_telaah_dpjp,omitempty"`
+	TglSelesai           *string   `json:"tgl_selesai,omitempty"`
+	Hasil                string    `json:"hasil"`
+	Catatan              string    `json:"catatan,omitempty"`
+	JenisPending         *string   `json:"jenis_pending,omitempty"`
+	SumberPenyebab       *string   `json:"sumber_penyebab,omitempty"`
+	TitikPencegahan      *string   `json:"titik_pencegahan,omitempty"`
+	PelajaranUntukTim    string    `json:"pelajaran_untuk_tim,omitempty"`
+	LamaPenyelesaianHari *int      `json:"lama_penyelesaian_hari,omitempty"`
+	IsOverdue            bool      `json:"is_overdue"`
+	CreatedBy            *int64    `json:"created_by,omitempty"`
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
 }
 
 // ClaimDisputeRecord represents a row in claim_disputes (Zero PII, int64 rupiah).
@@ -132,6 +158,7 @@ type ClaimDisputeRecord struct {
 
 // DPJPQueryRecord represents a row in dpjp_queries (Zero PII).
 type DPJPQueryRecord struct {
+	OutsidePeriod bool       `json:"outside_period"`
 	ID            int64      `json:"id"`
 	NoSEP         string     `json:"no_sep"`
 	WaktuQuery    time.Time  `json:"waktu_query"`
@@ -214,6 +241,7 @@ type ReconciliationRecord struct {
 	TglJatuhTempo     *string                    `json:"tgl_jatuh_tempo,omitempty"`
 	SelisihBA         int64                      `json:"selisih_ba"`
 	Piutang           int64                      `json:"piutang"`
+	KelebihanBayar    int64                      `json:"kelebihan_bayar"`
 	VerifiedKeuBy     *int64                     `json:"verified_keu_by,omitempty"`
 	VerifiedKeuAt     *time.Time                 `json:"verified_keu_at,omitempty"`
 	ApprovedCmxBy     *int64                     `json:"approved_cmx_by,omitempty"`
@@ -304,18 +332,22 @@ type Repository interface {
 	UpsertSettings(ctx context.Context, updates map[string]string, updatedBy *int64) error
 	ListMasterLists(ctx context.Context, listType string) ([]MasterListRecord, error)
 	ListPublicHolidays(ctx context.Context) ([]time.Time, error)
+	UpsertPublicHoliday(ctx context.Context, date time.Time, description string, actorID *int64) error
 	LookupClaimBySEP(ctx context.Context, noSEP string) (*ClaimLookup, error)
+	SearchPendingClaims(ctx context.Context, filter DashboardFilter, noSEP string) ([]PendingClaimOption, error)
 
 	// Wave 1 Dashboard Queries (D01, D02, D09, D11, D12)
-	QueryD01Input(ctx context.Context, filter DashboardFilter) (metrics.D01Input, error)
-	QueryD02Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D02RawRow, error)
+	QueryDashboardSummary(ctx context.Context, filter DashboardFilter) (metrics.D01Input, []metrics.D02RawRow, error)
 	QueryD09Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D09GroupInput, error)
 	QueryD11Rows(ctx context.Context, filter DashboardFilter, longLOSThreshold int) ([]metrics.D11SMFInput, error)
 	QueryD12Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D12SMFInput, error)
 
 	// Wave 2 Dashboard Queries (D03, D04, D05, D06, D07, D08)
 	QueryD03Inputs(ctx context.Context, filter DashboardFilter) ([]metrics.D03PendingItem, []metrics.D03DisputeItem, error)
+	QueryD03RegistrationCoverage(ctx context.Context, filter DashboardFilter) (D03RegistrationCoverage, error)
 	QueryD04Claims(ctx context.Context, filter DashboardFilter) ([]metrics.D04RawClaim, error)
+	GetD04Snapshot(ctx context.Context, filter DashboardFilter) (*D04Snapshot, error)
+	SaveD04Snapshot(ctx context.Context, filter DashboardFilter, snapshot D04Snapshot, actorID *int64) error
 	QueryD04ClaimDetails(ctx context.Context, filter D04DetailFilter) (D04DetailPage, error)
 	QueryD05Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D05AuditRow, error)
 	QueryD06D07Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D06RowInput, []metrics.D07RowInput, error)
@@ -334,7 +366,7 @@ type Repository interface {
 
 	ListDPJPQueries(ctx context.Context, filter OperationalFilter, slaHours int) ([]DPJPQueryRecord, error)
 	GetDPJPQueryByID(ctx context.Context, id int64, slaHours int) (*DPJPQueryRecord, error)
-	CreateDPJPQuery(ctx context.Context, rec DPJPQueryRecord) (DPJPQueryRecord, error)
+	CreateDPJPQuery(ctx context.Context, rec DPJPQueryRecord, slaHours int) (DPJPQueryRecord, error)
 	UpdateDPJPQuery(ctx context.Context, rec DPJPQueryRecord, slaHours int) (DPJPQueryRecord, error)
 
 	ListCodingAudits(ctx context.Context, filter OperationalFilter) ([]CodingAuditRecord, error)

@@ -60,16 +60,89 @@ func (h *OperationalHandler) ListPendings(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"items": items}, enableIDRG, filter.SMFCode)
 }
 
+func (h *OperationalHandler) SearchPendingClaims(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	filter, err := parseDashboardFilter(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_FILTER", err.Error(), nil)
+		return
+	}
+	noSEP := strings.TrimSpace(r.Header.Get("X-Claim-SEP"))
+	if noSEP != "" && (len(noSEP) < 4 || len(noSEP) > 40) {
+		writeError(w, http.StatusBadRequest, "INVALID_SEP", "Masukkan 4–40 karakter awal nomor SEP.", nil)
+		return
+	}
+	ctx := r.Context()
+	items, err := h.repo.SearchPendingClaims(ctx, filter, noSEP)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "LOOKUP_ERROR", "Gagal mencari data SEP.", nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items}, effectiveEnableIDRG(ctx, h.repo, h.enableIDRG), filter.SMFCode)
+}
+
+func normalizeJenisPending(raw *string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	v := strings.ToUpper(strings.TrimSpace(*raw))
+	if v == "" {
+		return nil, nil
+	}
+	switch v {
+	case "KEKURANGAN_DOKUMEN", "DIAGNOSIS", "PROSEDUR", "ADMINISTRASI", "BEDA_TAFSIR":
+		return &v, nil
+	default:
+		return nil, errors.New("jenis_pending tidak valid (KEKURANGAN_DOKUMEN, DIAGNOSIS, PROSEDUR, ADMINISTRASI, BEDA_TAFSIR)")
+	}
+}
+
+func normalizeSumberPenyebab(raw *string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	v := strings.ToUpper(strings.TrimSpace(*raw))
+	if v == "" {
+		return nil, nil
+	}
+	switch v {
+	case "INTERNAL", "EKSTERNAL":
+		return &v, nil
+	default:
+		return nil, errors.New("sumber_penyebab harus INTERNAL atau EKSTERNAL")
+	}
+}
+
+func normalizeTitikPencegahan(raw *string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	v := strings.ToUpper(strings.TrimSpace(*raw))
+	if v == "" {
+		return nil, nil
+	}
+	switch v {
+	case "CEK_KELENGKAPAN_BERKAS", "PEMILIHAN_DIAGNOSIS", "QUERY_DPJP", "KESEPAKATAN_TIM", "INPUT_SISTEM", "LAINNYA":
+		return &v, nil
+	default:
+		return nil, errors.New("titik_pencegahan tidak valid (CEK_KELENGKAPAN_BERKAS, PEMILIHAN_DIAGNOSIS, QUERY_DPJP, KESEPAKATAN_TIM, INPUT_SISTEM, LAINNYA)")
+	}
+}
+
 type createPendingRequest struct {
-	NoSEP         string `json:"no_sep"`
-	TglUmpanBalik string `json:"tgl_umpan_balik"` // YYYY-MM-DD
-	Kategori      string `json:"kategori"`        // ADMINISTRASI | KODING | MEDIS
-	Penyebab      string `json:"penyebab"`
-	UnitAsal      string `json:"unit_asal"`
-	NilaiKlaim    *int64 `json:"nilai_klaim"`
-	PICUserID     *int64 `json:"pic_user_id"`
-	PICName       string `json:"pic_name"`
-	Catatan       string `json:"catatan"`
+	NoSEP             string  `json:"no_sep"`
+	TglUmpanBalik     string  `json:"tgl_umpan_balik"` // YYYY-MM-DD
+	Kategori          string  `json:"kategori"`        // ADMINISTRASI | KODING | MEDIS
+	Penyebab          string  `json:"penyebab"`
+	UnitAsal          string  `json:"unit_asal"`
+	NilaiKlaim        *int64  `json:"nilai_klaim"`
+	PICUserID         *int64  `json:"pic_user_id"`
+	PICName           string  `json:"pic_name"`
+	Catatan           string  `json:"catatan"`
+	JenisPending      *string `json:"jenis_pending"`
+	SumberPenyebab    *string `json:"sumber_penyebab"`
+	TitikPencegahan   *string `json:"titik_pencegahan"`
+	PelajaranUntukTim string  `json:"pelajaran_untuk_tim"`
 }
 
 func (h *OperationalHandler) CreatePending(w http.ResponseWriter, r *http.Request) {
@@ -94,6 +167,22 @@ func (h *OperationalHandler) CreatePending(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	jenisPending, err := normalizeJenisPending(req.JenisPending)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+		return
+	}
+	sumberPenyebab, err := normalizeSumberPenyebab(req.SumberPenyebab)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+		return
+	}
+	titikPencegahan, err := normalizeTitikPencegahan(req.TitikPencegahan)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+		return
+	}
+
 	tglUmpanBalik, err := time.Parse("2006-01-02", strings.TrimSpace(req.TglUmpanBalik))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "tgl_umpan_balik harus berformat YYYY-MM-DD.", nil)
@@ -111,17 +200,21 @@ func (h *OperationalHandler) CreatePending(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	nilaiKlaim := claim.TarifINACBG
-	if req.NilaiKlaim != nil {
-		if *req.NilaiKlaim < 0 {
-			writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "nilai_klaim tidak boleh negatif.", nil)
-			return
-		}
-		nilaiKlaim = *req.NilaiKlaim
+	nilaiKlaim := req.NilaiKlaim
+	if nilaiKlaim != nil && *nilaiKlaim < 0 {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "nilai_klaim tidak boleh negatif.", nil)
+		return
+	}
+	if nilaiKlaim == nil {
+		nilaiKlaim = claim.NilaiDiajukan
 	}
 
 	targets := loadTargets(ctx, h.repo)
-	holidays, _ := h.repo.ListPublicHolidays(ctx)
+	holidays, err := h.repo.ListPublicHolidays(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "HOLIDAY_CALENDAR_ERROR", "Gagal memuat kalender kerja untuk menghitung tenggat pending.", nil)
+		return
+	}
 	cal := calendar.NewBusinessCalendar(holidays, nil)
 
 	bdays := targets.SLAPendingAdminKodingDay
@@ -147,6 +240,10 @@ func (h *OperationalHandler) CreatePending(w http.ResponseWriter, r *http.Reques
 		TenggatTelaahDPJP: tenggatTelaah,
 		Hasil:             "TERBUKA",
 		Catatan:           strings.TrimSpace(req.Catatan),
+		JenisPending:      jenisPending,
+		SumberPenyebab:    sumberPenyebab,
+		TitikPencegahan:   titikPencegahan,
+		PelajaranUntukTim: strings.TrimSpace(req.PelajaranUntukTim),
 		CreatedBy:         actorIDFromReq(r),
 	}
 
@@ -162,10 +259,16 @@ func (h *OperationalHandler) CreatePending(w http.ResponseWriter, r *http.Reques
 }
 
 type patchPendingRequest struct {
-	TglSelesai *string `json:"tgl_selesai"`
-	Hasil      *string `json:"hasil"`
-	Catatan    *string `json:"catatan"`
-	PICName    *string `json:"pic_name"`
+	TglSelesai        *string `json:"tgl_selesai"`
+	Hasil             *string `json:"hasil"`
+	Catatan           *string `json:"catatan"`
+	PICName           *string `json:"pic_name"`
+	Penyebab          *string `json:"penyebab"`
+	UnitAsal          *string `json:"unit_asal"`
+	JenisPending      *string `json:"jenis_pending"`
+	SumberPenyebab    *string `json:"sumber_penyebab"`
+	TitikPencegahan   *string `json:"titik_pencegahan"`
+	PelajaranUntukTim *string `json:"pelajaran_untuk_tim"`
 }
 
 func (h *OperationalHandler) PatchPending(w http.ResponseWriter, r *http.Request) {
@@ -222,6 +325,39 @@ func (h *OperationalHandler) PatchPending(w http.ResponseWriter, r *http.Request
 	}
 	if req.PICName != nil && strings.TrimSpace(*req.PICName) != "" {
 		existing.PICName = strings.TrimSpace(*req.PICName)
+	}
+	if req.Penyebab != nil && strings.TrimSpace(*req.Penyebab) != "" {
+		existing.Penyebab = strings.TrimSpace(*req.Penyebab)
+	}
+	if req.UnitAsal != nil && strings.TrimSpace(*req.UnitAsal) != "" {
+		existing.UnitAsal = strings.TrimSpace(*req.UnitAsal)
+	}
+	if req.JenisPending != nil {
+		jp, err := normalizeJenisPending(req.JenisPending)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+			return
+		}
+		existing.JenisPending = jp
+	}
+	if req.SumberPenyebab != nil {
+		sp, err := normalizeSumberPenyebab(req.SumberPenyebab)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+			return
+		}
+		existing.SumberPenyebab = sp
+	}
+	if req.TitikPencegahan != nil {
+		tp, err := normalizeTitikPencegahan(req.TitikPencegahan)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+			return
+		}
+		existing.TitikPencegahan = tp
+	}
+	if req.PelajaranUntukTim != nil {
+		existing.PelajaranUntukTim = strings.TrimSpace(*req.PelajaranUntukTim)
 	}
 
 	updated, err := h.repo.UpdateClaimPending(ctx, *existing)
@@ -486,7 +622,7 @@ func (h *OperationalHandler) CreateDPJPQuery(w http.ResponseWriter, r *http.Requ
 		CreatedBy:   actorIDFromReq(r),
 	}
 
-	created, err := h.repo.CreateDPJPQuery(ctx, rec)
+	created, err := h.repo.CreateDPJPQuery(ctx, rec, loadTargets(ctx, h.repo).SLADPJPQueryHours)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "CREATE_ERROR", "Gagal menyimpan query DPJP.", nil)
 		return

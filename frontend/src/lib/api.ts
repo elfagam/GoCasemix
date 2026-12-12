@@ -37,6 +37,7 @@ import type {
   D02MonthlyPoint,
   D04BPJSFilter,
   D04DetailPage,
+  D04Snapshot,
   D09CostGapData,
   D11LosReadmisiData,
   D12DocumentationData,
@@ -50,6 +51,7 @@ import type {
   LoginRequest,
   MasterListItem,
   PendingAgingBundle,
+  PendingClaimOption,
   ReconciliationDashboardBundle,
   ReconciliationRecord,
   ReopenReconciliationPayload,
@@ -62,6 +64,8 @@ import type {
   UpsertReconciliationPayload,
   UserProfile,
   WatchlistData,
+  XlsxImportResult,
+  XlsxRowError,
 } from '@/types/casemix'
 
 export const API_BASE_URL = '/api/v1'
@@ -341,14 +345,6 @@ function mapD02Months(months: BackendD02MonthSeries[] | null | undefined): D02Mo
   return months.map((m) => {
     const statuses = m.statuses ?? {}
     const getCount = (key: string): number => statuses[key]?.count ?? 0
-    const getNominal = (key: string): number => statuses[key]?.nominal ?? 0
-
-    let submittedNominal = 0
-    for (const [statusKey, bucket] of Object.entries(statuses)) {
-      if (statusKey !== 'BELUM_KIRIM') {
-        submittedNominal += bucket?.nominal ?? 0
-      }
-    }
 
     return {
       tahun: m.tahun,
@@ -361,8 +357,10 @@ function mapD02Months(months: BackendD02MonthSeries[] | null | undefined): D02Mo
       terkirim_count: getCount('TERKIRIM'),
       belum_kirim_count: getCount('BELUM_KIRIM'),
       tidak_layak_count: getCount('TIDAK_LAYAK'),
-      total_tarif_diajukan: submittedNominal,
-      total_nilai_disetujui: getNominal('LAYAK'),
+      submitted_sep: m.submitted_sep ?? 0,
+      submitted_amount_count: m.submitted_amount_count ?? 0,
+      total_tarif_diajukan: m.submitted_amount_count > 0 ? m.submitted_nominal : null,
+      total_nilai_disetujui: m.approved_nominal ?? null,
     }
   })
 }
@@ -379,6 +377,12 @@ function mapD01(raw: BackendD01Result, points: D02MonthlyPoint[]): D01SummaryDat
     total_sep_terkirim: submittedSep,
     total_sep_belum_kirim: belumKirimSep,
     total_sep_pending: raw.pending_sep ?? 0,
+    ever_pending_sep: raw.ever_pending_sep ?? 0,
+    ever_pending_pct: raw.ever_pending_pct ?? null,
+    ever_pending_status: raw.ever_pending_status ?? 'NO_DATA',
+    pending_nominal: raw.pending_nominal ?? 0,
+    pending_nominal_count: raw.pending_nominal_count ?? 0,
+    submitted_amount_count: raw.submitted_amount_count ?? 0,
     total_sep_layak: layakSep,
     total_sep_dispute: disputeSep,
     total_tarif_diajukan: raw.total_tarif_diajukan ?? 0,
@@ -390,6 +394,14 @@ function mapD01(raw: BackendD01Result, points: D02MonthlyPoint[]): D01SummaryDat
     akurasi_koding_status: raw.akurasi_koding_status ?? 'NO_DATA',
     target_pending_pct: raw.target_pending_max_pct ?? 5,
     target_akurasi_koding_pct: raw.target_coding_acc_min_pct ?? 95,
+    audit_sampel: raw.audit_sampel ?? 0,
+    audit_benar: raw.audit_benar ?? 0,
+    inpatient_count: raw.inpatient_count ?? 0,
+    resume_eligible: raw.resume_eligible ?? 0,
+    resume_on_time: raw.resume_on_time ?? 0,
+    resume_pct: raw.resume_pct ?? null,
+    resume_status: raw.resume_status ?? 'NO_DATA',
+    target_resume_min_pct: raw.target_resume_min_pct ?? 90,
   }
 }
 
@@ -646,16 +658,32 @@ export async function fetchPendingAging(filters: DashboardFilter, signal?: Abort
   const { data, meta } = unwrapEnvelope(res)
   return {
     d03: {
+      as_of_date: data.d03?.as_of_date ?? '',
       total_pending_count: data.d03?.total_pending_count ?? 0,
       total_pending_nominal: data.d03?.total_pending_nominal ?? 0,
+      pending_without_nominal_count: data.d03?.pending_without_nominal_count ?? 0,
       overdue_pending_count: data.d03?.overdue_pending_count ?? 0,
       open_pending_count: data.d03?.open_pending_count ?? 0,
       by_category: Array.isArray(data.d03?.by_category) ? data.d03.by_category : [],
       top_causes: Array.isArray(data.d03?.top_causes) ? data.d03.top_causes : [],
+      by_titik_pencegahan: Array.isArray(data.d03?.by_titik_pencegahan)
+        ? data.d03.by_titik_pencegahan
+        : [],
+      by_sumber_penyebab: Array.isArray(data.d03?.by_sumber_penyebab)
+        ? data.d03.by_sumber_penyebab
+        : [],
+      by_jenis_pending: Array.isArray(data.d03?.by_jenis_pending)
+        ? data.d03.by_jenis_pending
+        : [],
+      avg_lama_penyelesaian_hari: data.d03?.avg_lama_penyelesaian_hari ?? null,
       total_dispute_count: data.d03?.total_dispute_count ?? 0,
       open_dispute_over_60d_count: data.d03?.open_dispute_over_60d_count ?? 0,
     },
+    d03_registration_coverage: data.d03_registration_coverage ?? null,
     d04: {
+      as_of_date: data.d04?.as_of_date ?? '',
+      future_discharge_count: data.d04?.future_discharge_count ?? 0,
+      risk_after_days: data.d04?.risk_after_days ?? 60,
       total_unsent_count: data.d04?.total_unsent_count ?? 0,
       total_unsent_nominal: data.d04?.total_unsent_nominal ?? 0,
       over_60d_count: data.d04?.over_60d_count ?? 0,
@@ -663,9 +691,30 @@ export async function fetchPendingAging(filters: DashboardFilter, signal?: Abort
       buckets: Array.isArray(data.d04?.buckets) ? data.d04.buckets : [],
       by_smf: Array.isArray(data.d04?.by_smf) ? data.d04.by_smf : [],
     },
+    pending_calendar: data.pending_calendar ?? {
+      administration_days: 3, medical_days: 5, review_days: 2, holiday_count: null,
+    },
     narrative: data.narrative ?? null,
     meta,
   }
+}
+
+export async function fetchD04Snapshot(filters: DashboardFilter, signal?: AbortSignal): Promise<D04Snapshot | null> {
+  const result = await apiGet<ApiSuccessEnvelope<D04Snapshot | null>>(
+    '/dashboard/pending-aging/snapshot', buildFilterQuery(filters), { signal },
+  )
+  return result.data
+}
+
+export async function saveD04Snapshot(filters: DashboardFilter): Promise<D04Snapshot> {
+  const result = await apiPost<ApiSuccessEnvelope<D04Snapshot>>(
+    '/dashboard/pending-aging/snapshot', undefined, { query: buildFilterQuery(filters) },
+  )
+  return result.data
+}
+
+export async function savePublicHoliday(date: string, description: string): Promise<void> {
+  await apiPut('/settings/public-holidays', { date, description })
 }
 
 export async function fetchD04ClaimDetails(
@@ -741,6 +790,8 @@ export async function fetchDpjpQueriesDashboard(
   const { data, meta } = unwrapEnvelope(res)
   return {
     d08: {
+      backlog_as_of: data.d08?.backlog_as_of ?? '',
+      open_backlog_count: data.d08?.open_backlog_count ?? 0,
       sla_hours: data.d08?.sla_hours ?? 48,
       total_query: data.d08?.total_query ?? 0,
       terjawab_count: data.d08?.terjawab_count ?? 0,
@@ -784,6 +835,19 @@ export async function listPendings(
 export async function createPending(payload: CreatePendingPayload): Promise<ClaimPending> {
   const res = await apiPost<ClaimPending | ApiSuccessEnvelope<ClaimPending>>('/pendings', payload)
   return unwrapEnvelope(res).data
+}
+
+export async function searchPendingClaims(
+  filters: DashboardFilter,
+  noSep: string,
+  signal?: AbortSignal,
+): Promise<PendingClaimOption[]> {
+  const res = await apiGet<unknown>(
+    '/pendings/claim-options',
+    noSep ? undefined : buildFilterQuery(filters),
+    { signal, headers: noSep ? { 'X-Claim-SEP': noSep } : undefined },
+  )
+  return unwrapList<PendingClaimOption>(res)
 }
 
 export async function updatePending(
@@ -897,6 +961,10 @@ export async function fetchReconciliationDashboard(
       total_dibayar: data.d10?.total_dibayar ?? 0,
       total_selisih_ba: data.d10?.total_selisih_ba ?? 0,
       total_piutang: data.d10?.total_piutang ?? 0,
+      menunggu_ba_count: data.d10?.menunggu_ba_count ?? 0,
+      menunggu_ba_nominal: data.d10?.menunggu_ba_nominal ?? 0,
+      belum_jatuh_tempo_nominal: data.d10?.belum_jatuh_tempo_nominal ?? 0,
+      total_kelebihan_bayar: data.d10?.total_kelebihan_bayar ?? 0,
       overdue_piutang_count: data.d10?.overdue_piutang_count ?? 0,
       overdue_piutang_nominal: data.d10?.overdue_piutang_nominal ?? 0,
       rasio_realisasi_bayar_pct: data.d10?.rasio_realisasi_bayar_pct ?? null,
@@ -1140,4 +1208,198 @@ export async function downloadCsvExport(
   } finally {
     URL.revokeObjectURL(objectUrl)
   }
+}
+
+// ---------------------------------------------------------------------------
+// iDRG Coder Toolkit — Reusable Zero-PII Excel (.xlsx) Transfer Helpers
+// ---------------------------------------------------------------------------
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+
+function extractFilenameFromDisposition(
+  disposition: string | null,
+  fallback: string,
+): string {
+  if (!disposition) return fallback
+  const utf8Match = disposition.match(/filename\*=UTF-8''([^;\n]+)/i)
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim())
+    } catch {
+      // fall through
+    }
+  }
+  const quotedMatch = disposition.match(/filename="?([^";\n]+)"?/i)
+  if (quotedMatch?.[1]) {
+    return quotedMatch[1].trim()
+  }
+  return fallback
+}
+
+/**
+ * Direct .xlsx download helper with HttpOnly cookie auth, 401 refresh retry,
+ * Blob download trigger, and friendly RBAC/network error handling.
+ */
+export async function downloadXlsxFile(
+  endpoint: string,
+  fallbackFilename: string,
+  query?: Record<string, string | number | boolean | null | undefined>,
+  skipAuthRefresh = false,
+): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(buildUrl(endpoint, query), {
+      method: 'GET',
+      credentials: 'include',
+      headers: {
+        Accept: `${XLSX_MIME}, application/json`,
+      },
+    })
+  } catch {
+    throw new ApiError(
+      0,
+      'NETWORK_ERROR',
+      'Gagal mengunduh berkas Excel (.xlsx): tidak dapat terhubung ke server Casemix.',
+    )
+  }
+
+  if (response.status === 401 && !skipAuthRefresh && refreshHandler) {
+    const refreshed = await attemptTokenRefresh()
+    if (refreshed) {
+      return downloadXlsxFile(endpoint, fallbackFilename, query, true)
+    }
+  }
+
+  if (!response.ok) {
+    const contentType = response.headers.get('content-type') ?? ''
+    if (contentType.includes('application/json')) {
+      const errPayload = (await response.json().catch(() => null)) as ApiErrorEnvelope | null
+      if (errPayload?.error) {
+        throw new ApiError(
+          response.status,
+          errPayload.error.code || `HTTP_${response.status}`,
+          errPayload.error.message || response.statusText,
+          errPayload.error.details,
+        )
+      }
+    }
+    if (response.status === 403) {
+      throw new ApiError(
+        403,
+        'FORBIDDEN',
+        'Peran akun Anda tidak memiliki izin untuk mengunduh berkas Excel (.xlsx) ini.',
+      )
+    }
+    if (response.status === 401) {
+      throw new ApiError(
+        401,
+        'UNAUTHORIZED',
+        'Sesi login telah berakhir. Silakan masuk kembali untuk mengunduh berkas Excel.',
+      )
+    }
+    throw new ApiError(
+      response.status,
+      `HTTP_${response.status}`,
+      response.statusText || 'Gagal mengunduh berkas Excel (.xlsx) dari server.',
+    )
+  }
+
+  const blob = await response.blob()
+  const filename = extractFilenameFromDisposition(
+    response.headers.get('content-disposition'),
+    fallbackFilename,
+  )
+  const objectUrl = URL.createObjectURL(blob)
+  try {
+    const link = document.createElement('a')
+    link.href = objectUrl
+    link.download = filename
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+}
+
+interface RawXlsxImportResponse {
+  imported?: number
+  skipped?: number
+  pii_columns_stripped?: unknown
+  row_errors?: unknown
+}
+
+function normalizeRowErrors(raw: unknown): XlsxRowError[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .map((entry): XlsxRowError | null => {
+      if (typeof entry === 'string') {
+        const match = entry.match(/(?:baris|row)\s*#?(\d+)[:\s-]*(.*)/i)
+        if (match) {
+          return {
+            row: Number(match[1]) || 0,
+            message: (match[2] || entry).trim(),
+          }
+        }
+        return { row: 0, message: entry }
+      }
+      if (entry && typeof entry === 'object') {
+        const obj = entry as Record<string, unknown>
+        const row = Number(obj.row ?? obj.excel_row ?? 0)
+        const message = String(obj.message ?? obj.error ?? obj.reason ?? '').trim()
+        if (message) {
+          return { row: Number.isFinite(row) ? row : 0, message }
+        }
+      }
+      return null
+    })
+    .filter((item): item is XlsxRowError => item !== null)
+}
+
+/**
+ * Multipart .xlsx upload helper (auto-attaches X-CSRF-Token & HttpOnly credentials via apiPost).
+ */
+export async function uploadXlsxImport(
+  endpoint: string,
+  file: File,
+): Promise<XlsxImportResult> {
+  const formData = new FormData()
+  formData.append('file', file)
+
+  const res = await apiPost<
+    RawXlsxImportResponse | ApiSuccessEnvelope<RawXlsxImportResponse>
+  >(endpoint, formData)
+  const { data } = unwrapEnvelope(res)
+
+  return {
+    imported: Number(data?.imported ?? 0),
+    skipped: Number(data?.skipped ?? 0),
+    pii_columns_stripped: Array.isArray(data?.pii_columns_stripped)
+      ? data.pii_columns_stripped.map((col) => String(col))
+      : [],
+    row_errors: normalizeRowErrors(data?.row_errors),
+  }
+}
+
+export function downloadPendingsTemplateXlsx(): Promise<void> {
+  return downloadXlsxFile(
+    '/pendings/template.xlsx',
+    'template-tracker-pending-idrg.xlsx',
+  )
+}
+
+export function exportPendingsXlsx(filters: DashboardFilter): Promise<void> {
+  const suffix = filters.bulan
+    ? `${filters.tahun}-${String(filters.bulan).padStart(2, '0')}`
+    : String(filters.tahun)
+  return downloadXlsxFile(
+    '/pendings/export.xlsx',
+    `tracker-pending-${suffix}.xlsx`,
+    buildFilterQuery(filters),
+  )
+}
+
+export function importPendingsXlsx(file: File): Promise<XlsxImportResult> {
+  return uploadXlsxImport('/pendings/import.xlsx', file)
 }

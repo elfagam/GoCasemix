@@ -95,6 +95,12 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.Handle("GET /api/v1/dashboard/pending-aging/claims",
 		authMW(middleware.RequirePermission(auth.PermDashboardClaimAudit)(smfMW(http.HandlerFunc(dashH.PendingAgingClaimDetails)))),
 	)
+	mux.Handle("GET /api/v1/dashboard/pending-aging/snapshot",
+		authMW(middleware.RequirePermission(auth.PermDashboardPendingAging)(smfMW(http.HandlerFunc(dashH.D04Snapshot)))),
+	)
+	mux.Handle("POST /api/v1/dashboard/pending-aging/snapshot",
+		authMW(middleware.RequireRoles(auth.RoleAdminIT, auth.RoleKepalaPenjaminan)(smfMW(http.HandlerFunc(dashH.D04Snapshot)))),
+	)
 	mux.Handle("GET /api/v1/dashboard/coding-idrg",
 		authMW(middleware.RequirePermission(auth.PermDashboardCodingIDRG)(smfMW(http.HandlerFunc(dashH.CodingIDRG)))),
 	)
@@ -115,10 +121,23 @@ func NewRouter(deps RouterDeps) http.Handler {
 
 	// Wave 2 Operational CRUD endpoints (Auth + RBAC + SMF Isolation + CSRF + Audit Logs)
 	opWriteMW := middleware.RequireRoles(auth.RoleKepalaPenjaminan, auth.RoleVerifikator, auth.RoleKoder)
+	pendingExportMW := middleware.RequireRoles(auth.RoleDireksi, auth.RoleKepalaPenjaminan, auth.RoleVerifikator, auth.RoleKoder)
 	auditWriteMW := middleware.RequireRoles(auth.RoleKepalaPenjaminan, auth.RoleVerifikator)
 
 	mux.Handle("GET /api/v1/pendings",
 		authMW(middleware.RequirePermission(auth.PermDashboardPendingAging)(smfMW(http.HandlerFunc(opH.ListPendings)))),
+	)
+	mux.Handle("GET /api/v1/pendings/claim-options",
+		authMW(opWriteMW(smfMW(http.HandlerFunc(opH.SearchPendingClaims)))),
+	)
+	mux.Handle("GET /api/v1/pendings/template.xlsx",
+		authMW(opWriteMW(http.HandlerFunc(opH.DownloadPendingTemplateXLSX))),
+	)
+	mux.Handle("GET /api/v1/pendings/export.xlsx",
+		authMW(pendingExportMW(smfMW(http.HandlerFunc(opH.ExportPendingsXLSX)))),
+	)
+	mux.Handle("POST /api/v1/pendings/import.xlsx",
+		authMW(opWriteMW(smfMW(http.HandlerFunc(opH.ImportPendingsXLSX)))),
 	)
 	mux.Handle("POST /api/v1/pendings",
 		authMW(opWriteMW(http.HandlerFunc(opH.CreatePending))),
@@ -236,6 +255,9 @@ func NewRouter(deps RouterDeps) http.Handler {
 	)
 	mux.Handle("PUT /api/v1/settings",
 		authMW(middleware.RequireRoles(auth.RoleAdminIT)(http.HandlerFunc(settingsH.UpdateSettings))),
+	)
+	mux.Handle("PUT /api/v1/settings/public-holidays",
+		authMW(middleware.RequireRoles(auth.RoleAdminIT)(http.HandlerFunc(settingsH.UpsertPublicHoliday))),
 	)
 	mux.Handle("GET /api/v1/master-lists",
 		authMW(http.HandlerFunc(settingsH.GetMasterLists)),

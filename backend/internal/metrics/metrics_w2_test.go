@@ -41,7 +41,7 @@ func TestD03_UnitTestVectorAndPareto(t *testing.T) {
 	}
 	disputes := []D03DisputeItem{
 		{SMFCode: "BEDAH", TglAjukan: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), Status: "PROSES", JumlahKasus: 1, NilaiDiajukan: 15_000_000}, // > 60 days
-		{SMFCode: "ANAK", TglAjukan: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), Status: "PROSES", JumlahKasus: 1, NilaiDiajukan: 5_000_000},     // 15 days
+		{SMFCode: "ANAK", TglAjukan: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), Status: "PROSES", JumlahKasus: 1, NilaiDiajukan: 5_000_000},    // 15 days
 	}
 
 	res := ComputeD03(pendings, disputes, asOf)
@@ -58,6 +58,66 @@ func TestD03_UnitTestVectorAndPareto(t *testing.T) {
 	assertFloatPtr(t, "top_cause[1].cum", res.TopCauses[1].KontribusiKumulatifPct, 100.00)
 	if res.TotalDisputeCount != 2 || res.OpenDisputeOver60dCnt != 1 {
 		t.Fatalf("expected dispute total=2 over60d=1, got total=%d over60d=%d", res.TotalDisputeCount, res.OpenDisputeOver60dCnt)
+	}
+}
+
+func TestD03_ModulBPreventionAndResolutionMetrics(t *testing.T) {
+	asOf := time.Date(2027, 2, 10, 0, 0, 0, 0, time.UTC)
+	d1Start := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	d1Done := time.Date(2027, 2, 5, 0, 0, 0, 0, time.UTC) // 4 days
+	d2Start := time.Date(2027, 2, 2, 0, 0, 0, 0, time.UTC)
+	d2Done := time.Date(2027, 2, 8, 0, 0, 0, 0, time.UTC) // 6 days
+
+	pendings := []D03PendingItem{
+		{
+			Kategori:        "MEDIS",
+			Penyebab:        "INDIKASI_RANAP",
+			SMFCode:         "BEDAH",
+			NilaiKlaim:      10_000_000,
+			TglUmpanBalik:   d1Start,
+			TenggatInternal: time.Date(2027, 2, 8, 0, 0, 0, 0, time.UTC),
+			TglSelesai:      &d1Done,
+			JenisPending:    "BEDA_TAFSIR",
+			SumberPenyebab:  "INTERNAL",
+			TitikPencegahan: "QUERY_DPJP",
+		},
+		{
+			Kategori:        "KODING",
+			Penyebab:        "KODE_DIAGNOSIS",
+			SMFCode:         "PENYAKIT_DALAM",
+			NominalMissing:  true, // Must still count in prevention metrics & avg resolution days!
+			TglUmpanBalik:   d2Start,
+			TenggatInternal: time.Date(2027, 2, 5, 0, 0, 0, 0, time.UTC),
+			TglSelesai:      &d2Done,
+			JenisPending:    "DIAGNOSIS",
+			SumberPenyebab:  "INTERNAL",
+			TitikPencegahan: "QUERY_DPJP",
+		},
+		{
+			Kategori:        "ADMINISTRASI",
+			Penyebab:        "BERKAS_KURANG",
+			SMFCode:         "ANAK",
+			NilaiKlaim:      4_000_000,
+			TglUmpanBalik:   time.Date(2027, 2, 6, 0, 0, 0, 0, time.UTC),
+			TenggatInternal: time.Date(2027, 2, 11, 0, 0, 0, 0, time.UTC),
+			TglSelesai:      nil,
+			JenisPending:    "KEKURANGAN_DOKUMEN",
+			SumberPenyebab:  "EKSTERNAL",
+			TitikPencegahan: "CEK_KELENGKAPAN_BERKAS",
+		},
+	}
+
+	res := ComputeD03(pendings, nil, asOf)
+	assertFloatPtr(t, "avg_lama_penyelesaian_hari", res.AvgLamaPenyelesaianHari, 5.00)
+
+	if len(res.ByTitikPencegahan) != 2 || res.ByTitikPencegahan[0].TitikPencegahan != "QUERY_DPJP" || res.ByTitikPencegahan[0].Count != 2 {
+		t.Fatalf("unexpected by_titik_pencegahan: %+v", res.ByTitikPencegahan)
+	}
+	if len(res.BySumberPenyebab) != 2 || res.BySumberPenyebab[0].SumberPenyebab != "INTERNAL" || res.BySumberPenyebab[0].Count != 2 {
+		t.Fatalf("unexpected by_sumber_penyebab: %+v", res.BySumberPenyebab)
+	}
+	if len(res.ByJenisPending) != 3 {
+		t.Fatalf("expected 3 jenis_pending buckets, got %+v", res.ByJenisPending)
 	}
 }
 
@@ -229,6 +289,39 @@ func TestD08_UnitTestVector(t *testing.T) {
 	assertFloatPtr(t, "rasio_kode_berubah_pct", res.RasioKodeBerubahPct, 50.00)
 }
 
+func TestD08ChecksExactSLAAndSeparatesBacklogOutsidePeriod(t *testing.T) {
+	start := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	exact := start.Add(48 * time.Hour)
+	late := exact.Add(10 * time.Second)
+	rounded := ComputeQueryDurationHours(start, late)
+	res := ComputeD08([]D08QueryItem{
+		{WaktuQuery: start, WaktuJawab: &exact},
+		{WaktuQuery: start, WaktuJawab: &late, DurasiJam: &rounded},
+		{WaktuQuery: start.Add(-72 * time.Hour), OutsidePeriod: true, KodeDPJP: "OLD"},
+	}, 48, late)
+	if rounded != 48 || res.TotalQuery != 2 || res.TepatWaktuSLACount != 1 ||
+		res.OpenBacklogCount != 1 || res.TerbukaLewat48jCount != 1 || len(res.ByDPJP) != 1 {
+		t.Fatalf("rounding or cross-period backlog affected compliance: %+v", res)
+	}
+}
+
+func TestD03AndD04UseWITACalendarMidnight(t *testing.T) {
+	deadline := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	midnightWITA := time.Date(2026, 12, 11, 16, 0, 0, 0, time.UTC)
+	if IsPendingOverdue(deadline, nil, midnightWITA.Add(-time.Second)) ||
+		!IsPendingOverdue(deadline, nil, midnightWITA) {
+		t.Fatal("pending should become overdue precisely at WITA midnight after its deadline")
+	}
+	result := ComputeD04([]D04RawClaim{
+		{TglPulang: deadline, Count: 2, TarifINACBG: 20},
+		{TglPulang: deadline.AddDate(0, 0, 2), Count: 3, TarifINACBG: 30},
+	}, midnightWITA, DefaultD04Thresholds())
+	if result.AsOfDate != "2026-12-12" || result.FutureDischargeCount != 3 ||
+		result.TotalUnsentCount != 2 || result.TotalUnsentNominal != 20 || result.Buckets[0].Count != 2 {
+		t.Fatalf("unexpected WITA aging and future-discharge anomaly: %+v", result)
+	}
+}
+
 func TestWatchlistEvaluator_AllRules(t *testing.T) {
 	targets := DefaultTargets()
 	pendingPct := 8.5
@@ -236,7 +329,7 @@ func TestWatchlistEvaluator_AllRules(t *testing.T) {
 	resumePct := 85.0
 
 	wl := EvaluateWatchlist(WatchlistInput{
-		D01:     D01Result{RasioPendingPct: &pendingPct, PendingSEP: 17, SubmittedSEP: 200},
+		D01:     D01Result{EverPendingPct: &pendingPct, EverPendingSEP: 17, SubmittedSEP: 200},
 		D03:     D03Result{OverduePendingCount: 3, OpenDisputeOver60dCnt: 2},
 		D04:     D04Result{Over60dCount: 4, Over60dNominal: 35_000_000},
 		D05:     D05Result{AkurasiKodingTimPct: &accPct, SalahBerdampakTarif: 2, TotalSampel: 50},
