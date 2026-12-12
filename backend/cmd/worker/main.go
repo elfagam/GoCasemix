@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -22,6 +23,8 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
+	config.LoadDotEnvIfPresent(".env", "../.env")
+
 	cfg, err := config.Load()
 	if err != nil {
 		logger.Error("failed to load worker configuration", "error", err)
@@ -33,6 +36,10 @@ func main() {
 	if cfg.DatabaseURL != "" {
 		pool, err := db.NewPostgresPool(context.Background(), cfg)
 		if err != nil {
+			if cfg.AppEnv == "production" {
+				logger.Error("PostgreSQL connection failed at worker startup in production; refusing in-memory fallback", "error", err)
+				os.Exit(1)
+			}
 			logger.Warn("database connection unavailable at worker startup; using in-memory store", "error", err)
 			store = repository.NewMemoryRepository()
 		} else {
@@ -42,12 +49,33 @@ func main() {
 			logger.Info("worker connected to PostgreSQL pool")
 		}
 	} else {
+		if cfg.AppEnv == "production" {
+			logger.Error("DATABASE_URL is empty at worker startup in production; refusing in-memory fallback")
+			os.Exit(1)
+		}
 		store = repository.NewMemoryRepository()
 	}
 
-	simrsProvider := simrs.NewMockAdapter()
-	eklaimProvider := eklaim.NewMockAdapter(cfg.EnableIDRG)
-	vklaimProvider := vklaim.NewMockAdapter()
+	simrsProvider, err := simrs.NewProvider(cfg)
+	if err != nil {
+		logger.Error("failed to initialize SIMRS provider", "mode", cfg.SIMRSAdapterMode, "error", err)
+		os.Exit(1)
+	}
+	if closer, ok := simrsProvider.(io.Closer); ok {
+		defer closer.Close()
+	}
+
+	eklaimProvider, err := eklaim.NewProvider(cfg)
+	if err != nil {
+		logger.Error("failed to initialize E-Klaim provider", "mode", cfg.EKlaimAdapterMode, "error", err)
+		os.Exit(1)
+	}
+
+	vklaimProvider, err := vklaim.NewProvider(cfg)
+	if err != nil {
+		logger.Error("failed to initialize V-Klaim provider", "mode", cfg.VKlaimAdapterMode, "error", err)
+		os.Exit(1)
+	}
 
 	engine := worker.NewEngine(store, simrsProvider, eklaimProvider, vklaimProvider, worker.EngineOptions{
 		EnableIDRG: cfg.EnableIDRG,

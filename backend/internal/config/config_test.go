@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -115,5 +117,133 @@ func TestLoadAdapterModeValidation(t *testing.T) {
 				t.Errorf("error = %q, want substring %q", err.Error(), tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestLoadDotEnvIfPresent(t *testing.T) {
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	content := strings.Join([]string{
+		"# full line comment",
+		"   # indented comment",
+		"",
+		"TEST_DOTENV_PLAIN=hello_world # inline comment",
+		`TEST_DOTENV_DQUOTE="value with spaces # inside" # trailing comment`,
+		`TEST_DOTENV_SQUOTE='single # quoted' # trailing comment`,
+		`export TEST_DOTENV_EXPORT="exported_val" # comment`,
+		"TEST_DOTENV_EXISTING=from_file",
+		"TEST_DOTENV_HASH_NO_SPACE=pass#123",
+	}, "\n")
+	if err := os.WriteFile(envPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("write temp env: %v", err)
+	}
+
+	keys := []string{
+		"TEST_DOTENV_PLAIN",
+		"TEST_DOTENV_DQUOTE",
+		"TEST_DOTENV_SQUOTE",
+		"TEST_DOTENV_EXPORT",
+		"TEST_DOTENV_EXISTING",
+		"TEST_DOTENV_HASH_NO_SPACE",
+	}
+	for _, k := range keys {
+		t.Cleanup(func() { _ = os.Unsetenv(k) })
+		_ = os.Unsetenv(k)
+	}
+	t.Setenv("TEST_DOTENV_EXISTING", "from_os_env")
+
+	LoadDotEnvIfPresent(filepath.Join(dir, "missing.env"), envPath)
+
+	want := map[string]string{
+		"TEST_DOTENV_PLAIN":         "hello_world",
+		"TEST_DOTENV_DQUOTE":        "value with spaces # inside",
+		"TEST_DOTENV_SQUOTE":        "single # quoted",
+		"TEST_DOTENV_EXPORT":        "exported_val",
+		"TEST_DOTENV_EXISTING":      "from_os_env",
+		"TEST_DOTENV_HASH_NO_SPACE": "pass#123",
+	}
+	for k, w := range want {
+		if got := os.Getenv(k); got != w {
+			t.Errorf("env %s = %q, want %q", k, got, w)
+		}
+	}
+}
+
+func TestLoadAliasesAndTrailingSlash(t *testing.T) {
+	hexKey := strings.Repeat("ab", 32)
+	cfg, err := LoadFromLookup(mapLookup(map[string]string{
+		"SIMRS_ADAPTER_MODE":    "http",
+		"SIMRS_API_BASE_URL":    "http://simrs.internal:8081///",
+		"EKLAIM_ADAPTER_MODE":   "live",
+		"EKLAIM_WS_URL":         "http://eklaim.internal/E-Klaim/ws.php/",
+		"EKLAIM_ENCRYPTION_KEY": hexKey,
+		"EKLAIM_KODE_RS":        "7371001",
+		"VKLAIM_ADAPTER_MODE":   "live",
+		"BPJS_BASE_URL":         "https://apijkn.bpjs-kesehatan.go.id/vclaim-rest/",
+		"BPJS_CONS_ID":          "12345",
+		"BPJS_SECRET_KEY":       "bpjs-secret",
+		"BPJS_USER_KEY":         "bpjs-user-key",
+	}))
+	if err != nil {
+		t.Fatalf("expected aliased config to pass, got error: %v", err)
+	}
+
+	if cfg.SIMRSAPIBaseURL != "http://simrs.internal:8081" {
+		t.Errorf("SIMRSAPIBaseURL = %q", cfg.SIMRSAPIBaseURL)
+	}
+	if cfg.EKlaimBaseURL != "http://eklaim.internal/E-Klaim/ws.php" {
+		t.Errorf("EKlaimBaseURL = %q", cfg.EKlaimBaseURL)
+	}
+	if cfg.EKlaimSecretKey != hexKey {
+		t.Errorf("EKlaimSecretKey mismatch")
+	}
+	if cfg.EKLAIMKodeRS != "7371001" {
+		t.Errorf("EKLAIMKodeRS = %q, want 7371001", cfg.EKLAIMKodeRS)
+	}
+	if cfg.VKlaimBaseURL != "https://apijkn.bpjs-kesehatan.go.id/vclaim-rest" {
+		t.Errorf("VKlaimBaseURL = %q", cfg.VKlaimBaseURL)
+	}
+	if cfg.VKlaimConsID != "12345" || cfg.VKlaimSecretKey != "bpjs-secret" || cfg.VKlaimUserKey != "bpjs-user-key" {
+		t.Errorf("VKlaim alias fields not mapped: cons=%q secret=%q user=%q", cfg.VKlaimConsID, cfg.VKlaimSecretKey, cfg.VKlaimUserKey)
+	}
+}
+
+func TestLoadSIMRSMySQLDSNAssembly(t *testing.T) {
+	cfg, err := LoadFromLookup(mapLookup(map[string]string{
+		"SIMRS_ADAPTER_MODE": "mysql_ro",
+		"SIMRS_DB_HOST":      "10.10.0.5",
+		"SIMRS_DB_NAME":      "sik_khanza",
+		"SIMRS_DB_USER":      "casemix_ro",
+		"SIMRS_DB_PASS":      "s3cr#t",
+	}))
+	if err != nil {
+		t.Fatalf("expected assembled MySQL DSN config to pass, got error: %v", err)
+	}
+	for _, substr := range []string{
+		"casemix_ro:s3cr#t@tcp(10.10.0.5:3306)/sik_khanza",
+		"parseTime=true",
+		"loc=Asia%2FMakassar",
+		"timeout=5s",
+		"readTimeout=15s",
+	} {
+		if !strings.Contains(cfg.SIMRSMySQLRODSN, substr) {
+			t.Errorf("assembled DSN %q missing %q", cfg.SIMRSMySQLRODSN, substr)
+		}
+	}
+
+	// Explicit SIMRS_MYSQL_RO_DSN takes precedence over SIMRS_DB_* fields.
+	explicit := "custom:pw@tcp(127.0.0.1:3307)/db?parseTime=true"
+	cfg2, err := LoadFromLookup(mapLookup(map[string]string{
+		"SIMRS_ADAPTER_MODE": "mysql_ro",
+		"SIMRS_MYSQL_RO_DSN": explicit,
+		"SIMRS_DB_HOST":      "ignored-host",
+		"SIMRS_DB_NAME":      "ignored-db",
+		"SIMRS_DB_USER":      "ignored-user",
+	}))
+	if err != nil {
+		t.Fatalf("explicit DSN failed: %v", err)
+	}
+	if cfg2.SIMRSMySQLRODSN != explicit {
+		t.Errorf("SIMRSMySQLRODSN = %q, want %q", cfg2.SIMRSMySQLRODSN, explicit)
 	}
 }

@@ -3,10 +3,13 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 // Config holds all runtime configuration for Casemix Data Hub API and Workers.
@@ -40,10 +43,11 @@ type Config struct {
 	SIMRSMySQLRODSN  string
 
 	// Worker B: E-Klaim Kemenkes
-	EKlaimAdapterMode string // mock | live
+	EKlaimAdapterMode  string // mock | live
 	EKlaimPollInterval time.Duration
-	EKlaimBaseURL     string
-	EKlaimSecretKey   string
+	EKlaimBaseURL      string
+	EKlaimSecretKey    string
+	EKLAIMKodeRS       string
 
 	// Worker C: V-Klaim BPJS Kesehatan
 	VKlaimAdapterMode string // mock | live
@@ -66,6 +70,13 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 			return strings.TrimSpace(v)
 		}
 		return def
+	}
+
+	getStrAlias := func(primary, fallback, def string) string {
+		if v := getStr(primary, ""); v != "" {
+			return v
+		}
+		return getStr(fallback, def)
 	}
 
 	var errs []error
@@ -117,6 +128,32 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		}
 	}
 
+	simrsMySQLDSN := getStr("SIMRS_MYSQL_RO_DSN", "")
+	if simrsMySQLDSN == "" {
+		dbHost := getStr("SIMRS_DB_HOST", "")
+		dbName := getStr("SIMRS_DB_NAME", "")
+		dbUser := getStr("SIMRS_DB_USER", "")
+		if dbHost != "" && dbName != "" && dbUser != "" {
+			dbPort := getStr("SIMRS_DB_PORT", "3306")
+			dbPass := getStrAlias("SIMRS_DB_PASS", "SIMRS_DB_PASSWORD", "")
+			loc, err := time.LoadLocation("Asia/Makassar")
+			if err != nil {
+				loc = time.FixedZone("WITA", 8*3600)
+			}
+			mc := mysql.NewConfig()
+			mc.User = dbUser
+			mc.Passwd = dbPass
+			mc.Net = "tcp"
+			mc.Addr = net.JoinHostPort(dbHost, dbPort)
+			mc.DBName = dbName
+			mc.ParseTime = true
+			mc.Loc = loc
+			mc.Timeout = 5 * time.Second
+			mc.ReadTimeout = 15 * time.Second
+			simrsMySQLDSN = mc.FormatDSN()
+		}
+	}
+
 	cfg := Config{
 		AppEnv:     strings.ToLower(getStr("APP_ENV", "development")),
 		AppTZ:      getStr("APP_TZ", "Asia/Makassar"),
@@ -138,21 +175,22 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 
 		SIMRSAdapterMode:  strings.ToLower(getStr("SIMRS_ADAPTER_MODE", "mock")),
 		SIMRSPollInterval: getDur("SIMRS_POLL_INTERVAL", 15*time.Minute),
-		SIMRSAPIBaseURL:   getStr("SIMRS_API_BASE_URL", ""),
+		SIMRSAPIBaseURL:   strings.TrimRight(getStr("SIMRS_API_BASE_URL", ""), "/"),
 		SIMRSAPIToken:     getStr("SIMRS_API_TOKEN", ""),
-		SIMRSMySQLRODSN:   getStr("SIMRS_MYSQL_RO_DSN", ""),
+		SIMRSMySQLRODSN:   simrsMySQLDSN,
 
 		EKlaimAdapterMode:  strings.ToLower(getStr("EKLAIM_ADAPTER_MODE", "mock")),
 		EKlaimPollInterval: getDur("EKLAIM_POLL_INTERVAL", 30*time.Minute),
-		EKlaimBaseURL:      getStr("EKLAIM_BASE_URL", ""),
-		EKlaimSecretKey:    getStr("EKLAIM_SECRET_KEY", ""),
+		EKlaimBaseURL:      strings.TrimRight(getStrAlias("EKLAIM_BASE_URL", "EKLAIM_WS_URL", ""), "/"),
+		EKlaimSecretKey:    getStrAlias("EKLAIM_SECRET_KEY", "EKLAIM_ENCRYPTION_KEY", ""),
+		EKLAIMKodeRS:       getStr("EKLAIM_KODE_RS", ""),
 
 		VKlaimAdapterMode:  strings.ToLower(getStr("VKLAIM_ADAPTER_MODE", "mock")),
 		VKlaimPollInterval: getDur("VKLAIM_POLL_INTERVAL", 60*time.Minute),
-		VKlaimBaseURL:      getStr("VKLAIM_BASE_URL", ""),
-		VKlaimConsID:       getStr("VKLAIM_CONS_ID", ""),
-		VKlaimSecretKey:    getStr("VKLAIM_SECRET_KEY", ""),
-		VKlaimUserKey:      getStr("VKLAIM_USER_KEY", ""),
+		VKlaimBaseURL:      strings.TrimRight(getStrAlias("VKLAIM_BASE_URL", "BPJS_BASE_URL", ""), "/"),
+		VKlaimConsID:       getStrAlias("VKLAIM_CONS_ID", "BPJS_CONS_ID", ""),
+		VKlaimSecretKey:    getStrAlias("VKLAIM_SECRET_KEY", "BPJS_SECRET_KEY", ""),
+		VKlaimUserKey:      getStrAlias("VKLAIM_USER_KEY", "BPJS_USER_KEY", ""),
 	}
 
 	if err := cfg.Validate(); err != nil {
