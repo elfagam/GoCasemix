@@ -21,8 +21,9 @@ const (
 )
 
 var (
-	ErrUnknownWorker = errors.New("unknown worker name")
-	ErrCircuitOpen   = errors.New("worker circuit breaker is open")
+	ErrUnknownWorker  = errors.New("unknown worker name")
+	ErrWorkerDisabled = errors.New("worker is disabled")
+	ErrCircuitOpen    = errors.New("worker circuit breaker is open")
 )
 
 // DefaultMaterializedViews lists the Wave 1 MVs refreshed CONCURRENTLY after sync.
@@ -158,11 +159,19 @@ func (e *Engine) TriggerWorker(ctx context.Context, workerName string) (SyncResu
 // RunWorkerA pulls incremental Zero-PII episodes from SIMRSProvider and upserts by no_sep.
 func (e *Engine) RunWorkerA(ctx context.Context) (SyncResult, error) {
 	return e.executeTracked(ctx, WorkerASIMRS, func(runCtx context.Context, cp *Checkpoint) (fetched, upserted, failed int, err error) {
+		now := e.nowFn()
 		var cursor string
+		var updatedSince *time.Time
 		var maxUpdated *time.Time
 		if cp.LastWatermarkTS != nil {
-			t := *cp.LastWatermarkTS
-			maxUpdated = &t
+			t := cp.LastWatermarkTS.UTC()
+			if t.After(now) {
+				t = now
+			}
+			u := t
+			updatedSince = &u
+			m := t
+			maxUpdated = &m
 		}
 
 		for {
@@ -170,7 +179,7 @@ func (e *Engine) RunWorkerA(ctx context.Context) (SyncResult, error) {
 			err = e.withRetry(runCtx, func() error {
 				var fetchErr error
 				resp, fetchErr = e.simrs.FetchEpisodes(runCtx, simrs.FetchEpisodesRequest{
-					UpdatedSince: cp.LastWatermarkTS,
+					UpdatedSince: updatedSince,
 					Cursor:       cursor,
 					Limit:        200,
 				})
@@ -200,6 +209,11 @@ func (e *Engine) RunWorkerA(ctx context.Context) (SyncResult, error) {
 		}
 
 		if maxUpdated != nil {
+			capNow := e.nowFn()
+			if maxUpdated.After(capNow) {
+				t := capNow
+				maxUpdated = &t
+			}
 			cp.LastWatermarkTS = maxUpdated
 		}
 		cp.LastCursor = cursor
@@ -210,6 +224,9 @@ func (e *Engine) RunWorkerA(ctx context.Context) (SyncResult, error) {
 // RunWorkerB pulls INA-CBG (and optional iDRG when EnableIDRG=true) for claims where
 // eklaim_synced_at IS NULL OR simrs_updated_at > eklaim_synced_at.
 func (e *Engine) RunWorkerB(ctx context.Context) (SyncResult, error) {
+	if e.eklaim == nil {
+		return SyncResult{WorkerName: WorkerBEKlaim, Status: "DISABLED"}, ErrWorkerDisabled
+	}
 	return e.executeTracked(ctx, WorkerBEKlaim, func(runCtx context.Context, cp *Checkpoint) (fetched, upserted, failed int, err error) {
 		seps, err := e.store.ListPendingEKlaimSEPs(runCtx, 200)
 		if err != nil {
@@ -254,8 +271,9 @@ func (e *Engine) RunWorkerB(ctx context.Context) (SyncResult, error) {
 // RunWorkerC pulls BPJS V-Klaim claim monitoring records (PII stripped in-memory) and updates status/approved amount.
 func (e *Engine) RunWorkerC(ctx context.Context) (SyncResult, error) {
 	return e.executeTracked(ctx, WorkerCVKlaim, func(runCtx context.Context, cp *Checkpoint) (fetched, upserted, failed int, err error) {
-		targetDate := e.nowFn().Truncate(24 * time.Hour)
-		if cp.LastWatermarkDay != nil {
+		today := e.nowFn().Truncate(24 * time.Hour)
+		targetDate := today
+		if cp.LastWatermarkDay != nil && !cp.LastWatermarkDay.After(today) {
 			targetDate = *cp.LastWatermarkDay
 		}
 
@@ -283,7 +301,7 @@ func (e *Engine) RunWorkerC(ctx context.Context) (SyncResult, error) {
 			}
 		}
 
-		today := e.nowFn().Truncate(24 * time.Hour)
+		today = e.nowFn().Truncate(24 * time.Hour)
 		cp.LastWatermarkDay = &today
 		return fetched, upserted, failed, nil
 	})

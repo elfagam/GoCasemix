@@ -32,6 +32,14 @@ type fakeStore struct {
 	mvRefreshes  int
 }
 
+func TestTriggerDisabledEKlaim(t *testing.T) {
+	engine := NewEngine(nil, nil, nil, nil, EngineOptions{})
+	res, err := engine.TriggerWorker(context.Background(), WorkerBEKlaim)
+	if !errors.Is(err, ErrWorkerDisabled) || res.Status != "DISABLED" {
+		t.Fatalf("disabled E-Klaim trigger returned status %s, error %v", res.Status, err)
+	}
+}
+
 func newFakeStore() *fakeStore {
 	return &fakeStore{
 		claims:      make(map[string]*claimRow),
@@ -250,4 +258,135 @@ func TestVKlaim_StripPIIInMemory(t *testing.T) {
 	if len(recs) != 1 || recs[0].NoSEP != "1801R0010127V000555" || recs[0].NilaiDisetujui != 9200000 || recs[0].StatusKlaim != "LAYAK" {
 		t.Fatalf("unexpected parsed record: %+v", recs)
 	}
+}
+
+type stubSIMRSProvider struct {
+	episodes         []simrs.SIMRSEpisode
+	lastUpdatedSince *time.Time
+}
+
+func (s *stubSIMRSProvider) FetchEpisodes(_ context.Context, req simrs.FetchEpisodesRequest) (simrs.FetchEpisodesResponse, error) {
+	s.lastUpdatedSince = req.UpdatedSince
+	return simrs.FetchEpisodesResponse{
+		Data: s.episodes,
+	}, nil
+}
+
+func (s *stubSIMRSProvider) FetchEpisodeBySEP(_ context.Context, _ string) (*simrs.SIMRSEpisode, error) {
+	return nil, nil
+}
+
+func (s *stubSIMRSProvider) HealthCheck(_ context.Context) error { return nil }
+
+func TestEngine_WorkerAClampsFutureWatermark(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	futureTS := fixedNow.Add(20 * 24 * time.Hour)
+
+	t.Run("caps future SIMRSUpdatedAt at current clock", func(t *testing.T) {
+		store := newFakeStore()
+		prov := &stubSIMRSProvider{
+			episodes: []simrs.SIMRSEpisode{
+				{
+					NoSEP:          "1801R0011226V000999",
+					SIMRSUpdatedAt: futureTS,
+				},
+			},
+		}
+		eng := NewEngine(store, prov, nil, nil, EngineOptions{
+			MaxRetries:  1,
+			BaseBackoff: time.Millisecond,
+		})
+		eng.nowFn = func() time.Time { return fixedNow }
+
+		res, err := eng.RunWorkerA(context.Background())
+		if err != nil {
+			t.Fatalf("RunWorkerA failed: %v", err)
+		}
+		if res.RecordsUpserted != 1 {
+			t.Fatalf("expected 1 upserted, got %d", res.RecordsUpserted)
+		}
+
+		cp, err := store.GetCheckpoint(context.Background(), WorkerASIMRS)
+		if err != nil {
+			t.Fatalf("GetCheckpoint failed: %v", err)
+		}
+		if cp.LastWatermarkTS == nil {
+			t.Fatalf("expected LastWatermarkTS to be set, got nil")
+		}
+		if cp.LastWatermarkTS.After(fixedNow) {
+			t.Fatalf("expected LastWatermarkTS <= %v, got %v", fixedNow, *cp.LastWatermarkTS)
+		}
+		if !cp.LastWatermarkTS.Equal(fixedNow) {
+			t.Fatalf("expected LastWatermarkTS == %v, got %v", fixedNow, *cp.LastWatermarkTS)
+		}
+	})
+
+	t.Run("self-heals previously pinned future watermark", func(t *testing.T) {
+		store := newFakeStore()
+		pinnedFuture := fixedNow.Add(19 * 24 * time.Hour)
+		_ = store.SaveCheckpoint(context.Background(), Checkpoint{
+			WorkerName:      WorkerASIMRS,
+			LastWatermarkTS: &pinnedFuture,
+			LastStatus:      "SUCCESS",
+		})
+
+		prov := &stubSIMRSProvider{
+			episodes: []simrs.SIMRSEpisode{
+				{
+					NoSEP:          "1801R0011226V000998",
+					SIMRSUpdatedAt: futureTS,
+				},
+			},
+		}
+		eng := NewEngine(store, prov, nil, nil, EngineOptions{
+			MaxRetries:  1,
+			BaseBackoff: time.Millisecond,
+		})
+		eng.nowFn = func() time.Time { return fixedNow }
+
+		if _, err := eng.RunWorkerA(context.Background()); err != nil {
+			t.Fatalf("RunWorkerA failed: %v", err)
+		}
+		if prov.lastUpdatedSince == nil || prov.lastUpdatedSince.After(fixedNow) {
+			t.Fatalf("expected clamped UpdatedSince <= %v, got %v", fixedNow, prov.lastUpdatedSince)
+		}
+
+		cp, _ := store.GetCheckpoint(context.Background(), WorkerASIMRS)
+		if cp.LastWatermarkTS == nil || cp.LastWatermarkTS.After(fixedNow) {
+			t.Fatalf("expected self-healed LastWatermarkTS <= %v, got %v", fixedNow, cp.LastWatermarkTS)
+		}
+	})
+
+	t.Run("preserves normal past watermark without regressing", func(t *testing.T) {
+		store := newFakeStore()
+		prevWM := fixedNow.Add(-2 * time.Hour)
+		_ = store.SaveCheckpoint(context.Background(), Checkpoint{
+			WorkerName:      WorkerASIMRS,
+			LastWatermarkTS: &prevWM,
+			LastStatus:      "SUCCESS",
+		})
+
+		newerPast := fixedNow.Add(-30 * time.Minute)
+		prov := &stubSIMRSProvider{
+			episodes: []simrs.SIMRSEpisode{
+				{
+					NoSEP:          "1801R0011226V000997",
+					SIMRSUpdatedAt: newerPast,
+				},
+			},
+		}
+		eng := NewEngine(store, prov, nil, nil, EngineOptions{
+			MaxRetries:  1,
+			BaseBackoff: time.Millisecond,
+		})
+		eng.nowFn = func() time.Time { return fixedNow }
+
+		if _, err := eng.RunWorkerA(context.Background()); err != nil {
+			t.Fatalf("RunWorkerA failed: %v", err)
+		}
+		cp, _ := store.GetCheckpoint(context.Background(), WorkerASIMRS)
+		if cp.LastWatermarkTS == nil || !cp.LastWatermarkTS.Equal(newerPast) {
+			t.Fatalf("expected LastWatermarkTS == %v, got %v", newerPast, cp.LastWatermarkTS)
+		}
+	})
 }
