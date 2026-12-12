@@ -197,14 +197,14 @@ File migrasi:
 ### Phase 4: Modul A — Kit Self-Audit 8 Butir Pre-Submit & Excel Import/Export (D05 Companion)
 **Tujuan**: Memungkinkan koder melakukan self-audit 8 butir sebelum kirim klaim dan menampilkan analitik pembelajaran non-punitif di `KodingIdrgView.vue`.
 
-- [ ] **4.1 Backend Repository, Metrics & Handlers (`coding_self_audits`)**:
+- [x] **4.1 Backend Repository, Metrics & Handlers (`coding_self_audits`)**:
   - Implementasikan CRUD & agregasi `ListCodingSelfAudits`, `UpsertCodingSelfAudit`, `ComputeSelfAuditSummary` di `postgres_toolkit.go`, `memory_toolkit.go`, dan `backend/internal/metrics/self_audit.go`.
   - Bangun handler `backend/internal/handler/self_audit.go` (JSON CRUD + `.xlsx` Template, Import, Export dengan Zero-PII gate) dan daftarkan di `router.go` (izin tulis diberikan ke `KODER`, `VERIFIKATOR`, `KEPALA_PENJAMINAN`).
-- [ ] **4.2 Frontend `KodingIdrgView.vue` & `SelfAuditModal.vue`**:
+- [x] **4.2 Frontend `KodingIdrgView.vue` & `SelfAuditModal.vue`**:
   - Tambahkan sub-tab / section **"Self-Audit 8 Butir Pre-Submit (Non-Punitif)"** di `KodingIdrgView.vue` berdampingan dengan D05 FRM-020 resmi.
   - Form interaktif 8 butir (`Ya` / `Tidak` / `N/A`) dengan penghitung otomatis `Jumlah Temuan`, SEP autocomplete (reusing `SearchPendingClaims`), dan catatan pembelajaran.
   - Grafik **Top Temuan dari 8 Butir Self-Audit** (fokus perbaikan proses/pelatihan tim, bukan ranking hukuman) + tombol Template/Impor/Ekspor `.xlsx`.
-- [ ] **4.3 Acceptance Gate Phase 4**: Role `KODER` dapat membuat & mengimpor self-audit miliknya, sementara `POST /api/v1/coding-audits` (FRM-020 resmi) tetap terkunci untuk `VERIFIKATOR` & `KEPALA_PENJAMINAN`; `jumlah_temuan` konsisten antara DB, API, dan Excel.
+- [x] **4.3 Acceptance Gate Phase 4**: Role `KODER` dapat membuat & mengimpor self-audit miliknya, sementara `POST /api/v1/coding-audits` (FRM-020 resmi) tetap terkunci untuk `VERIFIKATOR` & `KEPALA_PENJAMINAN`; `jumlah_temuan` konsisten antara DB, API, dan Excel.
 
 ### Phase 5: Modul D — Daftar Periksa Kelengkapan Berkas RI Pre-Koding (Bonus 4 -> D12 Gate) & Hardening
 **Tujuan**: Menutup celah hulu sebelum koding Rawat Inap dimulai dengan checklist 9 butir Bagian A + Bagian B1/B2/B3, melacak durasi pengembalian berkas kurang, dan memperkaya panel D12.

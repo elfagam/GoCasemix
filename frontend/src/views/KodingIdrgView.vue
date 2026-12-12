@@ -7,6 +7,7 @@ import FilterBar from '@/components/FilterBar.vue'
 import IdrgQuickRefDrawer from '@/components/IdrgQuickRefDrawer.vue'
 import KpiCard from '@/components/KpiCard.vue'
 import NarrativeCard from '@/components/NarrativeCard.vue'
+import SelfAuditPreSubmitPanel from '@/components/SelfAuditPreSubmitPanel.vue'
 import {
   ApiError,
   createCodingAudit,
@@ -793,6 +794,9 @@ async function submitCreateParallel(): Promise<void> {
         />
       </div>
     </section>
+
+    <!-- Modul A: Kit Self-Audit 8 Butir Pre-Submit (Non-Punitif, Terpisah dari D05 FRM-020) -->
+    <SelfAuditPreSubmitPanel />
 
     <!-- Operational Forms & Lists: Coding Audits & iDRG Parallel -->
     <section class="card-surface overflow-hidden">

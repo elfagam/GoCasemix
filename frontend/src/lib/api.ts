@@ -25,6 +25,7 @@ import type {
   CoderWorkload,
   CodingAudit,
   CodingIdrgBundle,
+  CodingSelfAudit,
   CostAnalysisBundle,
   CreateAuditFindingPayload,
   CreateCoderWorkloadPayload,
@@ -33,6 +34,7 @@ import type {
   CreateDPJPQueryPayload,
   CreateIDRGParallelPayload,
   CreatePendingPayload,
+  CreateSelfAuditPayload,
   D01SummaryData,
   D02MonthlyPoint,
   D04BPJSFilter,
@@ -55,12 +57,19 @@ import type {
   ReconciliationDashboardBundle,
   ReconciliationRecord,
   ReopenReconciliationPayload,
+  SelfAuditAnswer,
+  SelfAuditCategoryMetric,
+  SelfAuditCheckKey,
+  SelfAuditKoderMetric,
+  SelfAuditStatus,
+  SelfAuditSummary,
   SystemSettingItem,
   SystemSettingsMap,
   UpdateAuditFindingPayload,
   UpdateDisputePayload,
   UpdateDPJPQueryPayload,
   UpdatePendingPayload,
+  UpdateSelfAuditPayload,
   UpsertReconciliationPayload,
   UserProfile,
   WatchlistData,
@@ -1419,4 +1428,335 @@ export function exportPendingsXlsx(filters: DashboardFilter): Promise<void> {
 
 export function importPendingsXlsx(file: File): Promise<XlsxImportResult> {
   return uploadXlsxImport('/pendings/import.xlsx', file)
+}
+
+// ---------------------------------------------------------------------------
+// Modul A — Kit Self-Audit 8 Butir Pre-Submit (Non-Punitif, Zero PII)
+// ---------------------------------------------------------------------------
+
+const SELF_AUDIT_ITEM_DEFS: ReadonlyArray<{ key: SelfAuditCheckKey; label: string }> = [
+  { key: 'cek_du_konsisten', label: '1. DU konsisten dengan resume & sebab utama dirawat' },
+  { key: 'cek_ds_berbukti', label: '2. DS didukung bukti klinis, terapi, atau penunjang' },
+  { key: 'cek_ds_tidak_terlewat', label: '3. Tidak ada DS relevan yang terlewat' },
+  { key: 'cek_spesifik_query', label: '4. Sudah spesifik atau sudah di-query ke DPJP' },
+  { key: 'cek_kamus_im_benar', label: '5. Penggunaan Kamus IM & aturan koding sesuai' },
+  { key: 'cek_prosedur_sesuai', label: '6. Prosedur/tindakan sesuai laporan tindakan/OP' },
+  { key: 'cek_berkas_lengkap', label: '7. Berkas pendukung utama lengkap' },
+  { key: 'cek_grouper_wajar', label: '8. Hasil grouper wajar terhadap gambaran klinis' },
+]
+
+function normalizeSelfAuditAnswer(val: unknown): SelfAuditAnswer {
+  const upper = String(val ?? 'YA').trim().toUpperCase()
+  if (upper === 'TIDAK' || upper === 'NO') return 'TIDAK'
+  if (upper === 'NA' || upper === 'N/A') return 'NA'
+  return 'YA'
+}
+
+function normalizeSelfAuditStatus(val: unknown, jumlahTemuan: number): SelfAuditStatus {
+  const upper = String(val ?? '').trim().toUpperCase()
+  if (
+    upper === 'DRAFT' ||
+    upper === 'PERLU_PERBAIKAN' ||
+    upper === 'SIAP_KIRIM' ||
+    upper === 'PERLU_REVISI' ||
+    upper === 'SELESAI_REVISI'
+  ) {
+    return upper
+  }
+  return jumlahTemuan > 0 ? 'PERLU_PERBAIKAN' : 'SIAP_KIRIM'
+}
+
+function normalizeSelfAuditRecord(raw: CodingSelfAudit): CodingSelfAudit {
+  const rec: CodingSelfAudit = {
+    ...raw,
+    cek_du_konsisten: normalizeSelfAuditAnswer(raw.cek_du_konsisten),
+    cek_ds_berbukti: normalizeSelfAuditAnswer(raw.cek_ds_berbukti),
+    cek_ds_tidak_terlewat: normalizeSelfAuditAnswer(raw.cek_ds_tidak_terlewat),
+    cek_spesifik_query: normalizeSelfAuditAnswer(raw.cek_spesifik_query),
+    cek_kamus_im_benar: normalizeSelfAuditAnswer(raw.cek_kamus_im_benar),
+    cek_prosedur_sesuai: normalizeSelfAuditAnswer(raw.cek_prosedur_sesuai),
+    cek_berkas_lengkap: normalizeSelfAuditAnswer(raw.cek_berkas_lengkap),
+    cek_grouper_wajar: normalizeSelfAuditAnswer(raw.cek_grouper_wajar),
+    auditor_name: raw.auditor_name ?? null,
+    catatan_pembelajaran: raw.catatan_pembelajaran ?? null,
+    jumlah_temuan: typeof raw.jumlah_temuan === 'number' ? raw.jumlah_temuan : 0,
+    status_pre_submit: 'SIAP_KIRIM',
+  }
+
+  if (typeof raw.jumlah_temuan !== 'number') {
+    rec.jumlah_temuan = SELF_AUDIT_ITEM_DEFS.reduce(
+      (acc, item) => acc + (rec[item.key] === 'TIDAK' ? 1 : 0),
+      0,
+    )
+  }
+  rec.status_pre_submit = normalizeSelfAuditStatus(raw.status_pre_submit, rec.jumlah_temuan)
+  return rec
+}
+
+function computeSelfAuditSummaryFromItems(items: CodingSelfAudit[]): SelfAuditSummary {
+  const totalBerkas = items.length
+  let siapKirimCount = 0
+  let perluPerbaikanCount = 0
+  let zeroFindingCount = 0
+  let totalTemuan = 0
+
+  const koderMap = new Map<
+    string,
+    { total_berkas: number; zero_finding_count: number; total_temuan: number }
+  >()
+
+  for (const item of items) {
+    totalTemuan += item.jumlah_temuan
+    if (item.jumlah_temuan === 0) zeroFindingCount += 1
+    if (item.status_pre_submit === 'SIAP_KIRIM' || item.status_pre_submit === 'SELESAI_REVISI') {
+      siapKirimCount += 1
+    } else if (
+      item.status_pre_submit === 'PERLU_PERBAIKAN' ||
+      item.status_pre_submit === 'PERLU_REVISI'
+    ) {
+      perluPerbaikanCount += 1
+    }
+
+    const koderKey = (item.kode_koder || 'UNKNOWN').trim().toUpperCase()
+    const current = koderMap.get(koderKey) ?? {
+      total_berkas: 0,
+      zero_finding_count: 0,
+      total_temuan: 0,
+    }
+    current.total_berkas += 1
+    if (item.jumlah_temuan === 0) current.zero_finding_count += 1
+    current.total_temuan += item.jumlah_temuan
+    koderMap.set(koderKey, current)
+  }
+
+  const byCategory: SelfAuditCategoryMetric[] = SELF_AUDIT_ITEM_DEFS.map((def) => {
+    let temuanCount = 0
+    let checkedCount = 0
+    for (const item of items) {
+      const ans = item[def.key]
+      if (ans !== 'NA') checkedCount += 1
+      if (ans === 'TIDAK') temuanCount += 1
+    }
+    return {
+      item_key: def.key,
+      label: def.label,
+      temuan_count: temuanCount,
+      checked_count: checkedCount,
+      temuan_pct:
+        checkedCount > 0 ? Number(((temuanCount * 100) / checkedCount).toFixed(2)) : null,
+    }
+  }).sort((a, b) => (b.temuan_pct ?? -1) - (a.temuan_pct ?? -1))
+
+  const byKoder: SelfAuditKoderMetric[] = Array.from(koderMap.entries())
+    .map(([kodeKoder, stat]) => ({
+      kode_koder: kodeKoder,
+      total_berkas: stat.total_berkas,
+      zero_finding_count: stat.zero_finding_count,
+      zero_finding_pct:
+        stat.total_berkas > 0
+          ? Number(((stat.zero_finding_count * 100) / stat.total_berkas).toFixed(2))
+          : null,
+      total_temuan: stat.total_temuan,
+      rata_temuan_per_berkas:
+        stat.total_berkas > 0
+          ? Number((stat.total_temuan / stat.total_berkas).toFixed(2))
+          : null,
+    }))
+    .sort((a, b) => a.kode_koder.localeCompare(b.kode_koder))
+
+  return {
+    total_berkas: totalBerkas,
+    siap_kirim_count: siapKirimCount,
+    perlu_perbaikan_count: perluPerbaikanCount,
+    zero_finding_count: zeroFindingCount,
+    zero_finding_pct:
+      totalBerkas > 0 ? Number(((zeroFindingCount * 100) / totalBerkas).toFixed(2)) : null,
+    total_temuan: totalTemuan,
+    rata_temuan_per_berkas:
+      totalBerkas > 0 ? Number((totalTemuan / totalBerkas).toFixed(2)) : null,
+    by_category: byCategory,
+    by_koder: byKoder,
+  }
+}
+
+function normalizeSelfAuditSummary(raw: Record<string, unknown>): SelfAuditSummary {
+  const rawCats = Array.isArray(raw.by_category)
+    ? raw.by_category
+    : Array.isArray(raw.by_item_8)
+      ? raw.by_item_8
+      : []
+
+  const byCategory: SelfAuditCategoryMetric[] = rawCats.map((entry) => {
+    const obj = (entry ?? {}) as Record<string, unknown>
+    const key = String(obj.item_key ?? obj.key ?? obj.field ?? '')
+    const def = SELF_AUDIT_ITEM_DEFS.find((d) => d.key === key)
+    const temuanCount = Number(obj.temuan_count ?? obj.tidak_count ?? obj.count ?? 0)
+    const checkedCount = Number(obj.checked_count ?? obj.applicable_count ?? obj.total ?? 0)
+    const rawPct = obj.temuan_pct ?? obj.finding_pct ?? obj.pct
+    const temuanPct =
+      typeof rawPct === 'number'
+        ? rawPct
+        : checkedCount > 0
+          ? Number(((temuanCount * 100) / checkedCount).toFixed(2))
+          : null
+    return {
+      item_key: key,
+      label: String(obj.label ?? def?.label ?? key),
+      temuan_count: temuanCount,
+      checked_count: checkedCount,
+      temuan_pct: temuanPct,
+    }
+  })
+
+  const rawKoders = Array.isArray(raw.by_koder) ? raw.by_koder : []
+  const byKoder: SelfAuditKoderMetric[] = rawKoders.map((entry) => {
+    const obj = (entry ?? {}) as Record<string, unknown>
+    const totalBerkas = Number(obj.total_berkas ?? obj.berkas_count ?? obj.count ?? 0)
+    const zeroCount = Number(obj.zero_finding_count ?? obj.bebas_temuan_count ?? 0)
+    const totalTemuan = Number(obj.total_temuan ?? 0)
+    return {
+      kode_koder: String(obj.kode_koder ?? ''),
+      total_berkas: totalBerkas,
+      zero_finding_count: zeroCount,
+      zero_finding_pct:
+        typeof obj.zero_finding_pct === 'number'
+          ? obj.zero_finding_pct
+          : totalBerkas > 0
+            ? Number(((zeroCount * 100) / totalBerkas).toFixed(2))
+            : null,
+      total_temuan: totalTemuan,
+      rata_temuan_per_berkas:
+        typeof obj.rata_temuan_per_berkas === 'number'
+          ? obj.rata_temuan_per_berkas
+          : totalBerkas > 0
+            ? Number((totalTemuan / totalBerkas).toFixed(2))
+            : null,
+    }
+  })
+
+  const totalBerkas = Number(raw.total_berkas ?? 0)
+  const zeroFindingCount = Number(raw.zero_finding_count ?? 0)
+  const totalTemuan = Number(raw.total_temuan ?? 0)
+
+  return {
+    total_berkas: totalBerkas,
+    siap_kirim_count: Number(raw.siap_kirim_count ?? 0),
+    perlu_perbaikan_count: Number(raw.perlu_perbaikan_count ?? raw.perlu_revisi_count ?? 0),
+    zero_finding_count: zeroFindingCount,
+    zero_finding_pct:
+      typeof raw.zero_finding_pct === 'number'
+        ? raw.zero_finding_pct
+        : totalBerkas > 0
+          ? Number(((zeroFindingCount * 100) / totalBerkas).toFixed(2))
+          : null,
+    total_temuan: totalTemuan,
+    rata_temuan_per_berkas:
+      typeof raw.rata_temuan_per_berkas === 'number'
+        ? raw.rata_temuan_per_berkas
+        : totalBerkas > 0
+          ? Number((totalTemuan / totalBerkas).toFixed(2))
+          : null,
+    by_category: byCategory,
+    by_koder: byKoder,
+  }
+}
+
+export async function listSelfAudits(
+  query?: Record<string, string | number | boolean | null | undefined>,
+): Promise<CodingSelfAudit[]> {
+  const res = await apiGet<unknown>('/coding-self-audits', query)
+  return unwrapList<CodingSelfAudit>(res).map(normalizeSelfAuditRecord)
+}
+
+export async function fetchSelfAuditSummary(
+  filters: DashboardFilter,
+): Promise<SelfAuditSummary> {
+  const res = await apiGet<unknown>('/coding-self-audits', {
+    tahun: filters.tahun,
+    bulan: filters.bulan ?? undefined,
+    smf_code: filters.smf_code || undefined,
+  })
+  const { data } = unwrapEnvelope<unknown>(res as ApiSuccessEnvelope<unknown>)
+  if (data && typeof data === 'object') {
+    const obj = data as Record<string, unknown>
+    if (obj.summary && typeof obj.summary === 'object') {
+      return normalizeSelfAuditSummary(obj.summary as Record<string, unknown>)
+    }
+    if ('by_category' in obj || 'by_item_8' in obj) {
+      return normalizeSelfAuditSummary(obj)
+    }
+    if (Array.isArray(obj.items)) {
+      return computeSelfAuditSummaryFromItems(
+        (obj.items as CodingSelfAudit[]).map(normalizeSelfAuditRecord),
+      )
+    }
+  }
+  if (Array.isArray(data)) {
+    return computeSelfAuditSummaryFromItems(
+      (data as CodingSelfAudit[]).map(normalizeSelfAuditRecord),
+    )
+  }
+  return computeSelfAuditSummaryFromItems([])
+}
+
+export async function createSelfAudit(
+  payload: CreateSelfAuditPayload,
+): Promise<CodingSelfAudit> {
+  const res = await apiPost<CodingSelfAudit | ApiSuccessEnvelope<CodingSelfAudit>>(
+    '/coding-self-audits',
+    payload,
+  )
+  return normalizeSelfAuditRecord(unwrapEnvelope(res).data)
+}
+
+export async function updateSelfAudit(
+  id: number,
+  payload: UpdateSelfAuditPayload,
+): Promise<CodingSelfAudit> {
+  try {
+    const res = await apiPatch<CodingSelfAudit | ApiSuccessEnvelope<CodingSelfAudit>>(
+      `/coding-self-audits/${id}`,
+      payload,
+    )
+    return normalizeSelfAuditRecord(unwrapEnvelope(res).data)
+  } catch (err) {
+    if (
+      err instanceof ApiError &&
+      (err.status === 404 || err.status === 405) &&
+      payload.no_sep
+    ) {
+      const res = await apiPost<CodingSelfAudit | ApiSuccessEnvelope<CodingSelfAudit>>(
+        '/coding-self-audits',
+        payload,
+      )
+      return normalizeSelfAuditRecord(unwrapEnvelope(res).data)
+    }
+    throw err
+  }
+}
+
+export function downloadSelfAuditsTemplateXlsx(): Promise<void> {
+  return downloadXlsxFile(
+    '/coding-self-audits/template.xlsx',
+    'template-self-audit-8-butir-idrg.xlsx',
+  )
+}
+
+export function exportSelfAuditsXlsx(filters: DashboardFilter): Promise<void> {
+  const suffix = filters.bulan
+    ? `${filters.tahun}-${String(filters.bulan).padStart(2, '0')}`
+    : String(filters.tahun)
+  return downloadXlsxFile(
+    '/coding-self-audits/export.xlsx',
+    `self-audit-8-butir-${suffix}.xlsx`,
+    {
+      tahun: filters.tahun,
+      bulan: filters.bulan ?? undefined,
+      smf_code: filters.smf_code || undefined,
+    },
+  )
+}
+
+export function importSelfAuditsXlsx(file: File): Promise<XlsxImportResult> {
+  return uploadXlsxImport('/coding-self-audits/import.xlsx', file)
 }

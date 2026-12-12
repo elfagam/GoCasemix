@@ -62,8 +62,9 @@ type MemoryRepository struct {
 	pendings        []ClaimPendingRecord
 	disputes        []ClaimDisputeRecord
 	dpjpQueries     []DPJPQueryRecord
-	codingAudits    []CodingAuditRecord
-	idrgParallels   []IDRGParallelRecord
+	codingAudits     []CodingAuditRecord
+	codingSelfAudits []CodingSelfAuditRecord
+	idrgParallels    []IDRGParallelRecord
 	reconciliations []ReconciliationRecord
 	auditFindings   []AuditFindingRecord
 	coderWorkloads  []CoderWorkloadRecord

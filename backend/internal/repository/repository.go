@@ -196,6 +196,41 @@ type CodingAuditRecord struct {
 	UpdatedAt           time.Time `json:"updated_at"`
 }
 
+// SelfAuditFilter carries query filters for 8-point pre-submit self-audit endpoints (Modul A).
+type SelfAuditFilter struct {
+	Tahun           int
+	Bulan           *int
+	SMFCode         string
+	KodeKoder       string
+	StatusPreSubmit string
+	NoSEP           string
+}
+
+// CodingSelfAuditRecord represents a row in coding_self_audits (Modul A — Zero-PII).
+type CodingSelfAuditRecord struct {
+	ID                  int64     `json:"id"`
+	NoSEP               string    `json:"no_sep"`
+	TglAudit            string    `json:"tgl_audit"`
+	Tahun               int       `json:"tahun"`
+	Bulan               int       `json:"bulan"`
+	SMFCode             string    `json:"smf_code"`
+	KodeKoder           string    `json:"kode_koder"`
+	CekDUKonsisten      string    `json:"cek_du_konsisten"`
+	CekDSBerbukti       string    `json:"cek_ds_berbukti"`
+	CekDSTidakTerlewat  string    `json:"cek_ds_tidak_terlewat"`
+	CekSpesifikQuery    string    `json:"cek_spesifik_query"`
+	CekKamusIMBenar     string    `json:"cek_kamus_im_benar"`
+	CekProsedurSesuai   string    `json:"cek_prosedur_sesuai"`
+	CekBerkasLengkap    string    `json:"cek_berkas_lengkap"`
+	CekGrouperWajar     string    `json:"cek_grouper_wajar"`
+	JumlahTemuan        int       `json:"jumlah_temuan"`
+	CatatanPembelajaran string    `json:"catatan_pembelajaran,omitempty"`
+	StatusPreSubmit     string    `json:"status_pre_submit"`
+	AuditedBy           *int64    `json:"audited_by,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
+}
+
 // IDRGParallelRecord represents a row in idrg_parallel_cases enriched with claim INA-CBG baseline.
 type IDRGParallelRecord struct {
 	ID                int64     `json:"id"`
@@ -405,4 +440,12 @@ type Repository interface {
 
 	// Wave 3 Export Queries (Zero PII)
 	ListClaimsForExport(ctx context.Context, filter DashboardFilter) ([]ClaimSummaryExportRow, error)
+
+	// iDRG Coder Toolkit — Modul A: Coding Self-Audit 8 Butir Pre-Submit (Zero PII)
+	ListCodingSelfAudits(ctx context.Context, filter SelfAuditFilter) ([]CodingSelfAuditRecord, error)
+	GetCodingSelfAuditByID(ctx context.Context, id int64) (*CodingSelfAuditRecord, error)
+	UpsertCodingSelfAudit(ctx context.Context, rec CodingSelfAuditRecord) (CodingSelfAuditRecord, error)
+	UpdateCodingSelfAudit(ctx context.Context, rec CodingSelfAuditRecord) (CodingSelfAuditRecord, error)
+	DeleteCodingSelfAudit(ctx context.Context, id int64) error
+	QueryCodingSelfAuditSummary(ctx context.Context, filter SelfAuditFilter) (metrics.SelfAuditSummary, error)
 }

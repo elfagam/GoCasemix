@@ -983,6 +983,116 @@ export interface CreateIDRGParallelPayload {
   catatan?: string
 }
 
+/** Modul A — Kit Self-Audit 8 Butir Pre-Submit (Non-Punitif, Zero PII) */
+export type SelfAuditAnswer = 'YA' | 'TIDAK' | 'NA'
+
+export type SelfAuditStatus =
+  | 'DRAFT'
+  | 'PERLU_PERBAIKAN'
+  | 'SIAP_KIRIM'
+  | 'PERLU_REVISI'
+  | 'SELESAI_REVISI'
+
+export type SelfAuditCheckKey =
+  | 'cek_du_konsisten'
+  | 'cek_ds_berbukti'
+  | 'cek_ds_tidak_terlewat'
+  | 'cek_spesifik_query'
+  | 'cek_kamus_im_benar'
+  | 'cek_prosedur_sesuai'
+  | 'cek_berkas_lengkap'
+  | 'cek_grouper_wajar'
+
+export interface CodingSelfAudit {
+  id: number
+  no_sep: string
+  tgl_audit: string
+  tahun?: number
+  bulan?: number
+  smf_code: string
+  kode_koder: string
+  auditor_name?: string | null
+  cek_du_konsisten: SelfAuditAnswer
+  cek_ds_berbukti: SelfAuditAnswer
+  cek_ds_tidak_terlewat: SelfAuditAnswer
+  cek_spesifik_query: SelfAuditAnswer
+  cek_kamus_im_benar: SelfAuditAnswer
+  cek_prosedur_sesuai: SelfAuditAnswer
+  cek_berkas_lengkap: SelfAuditAnswer
+  cek_grouper_wajar: SelfAuditAnswer
+  jumlah_temuan: number
+  catatan_pembelajaran?: string | null
+  status_pre_submit: SelfAuditStatus
+  audited_by?: number | null
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CreateSelfAuditPayload {
+  no_sep: string
+  tgl_audit: string
+  smf_code?: string
+  kode_koder: string
+  auditor_name?: string | null
+  cek_du_konsisten: SelfAuditAnswer
+  cek_ds_berbukti: SelfAuditAnswer
+  cek_ds_tidak_terlewat: SelfAuditAnswer
+  cek_spesifik_query: SelfAuditAnswer
+  cek_kamus_im_benar: SelfAuditAnswer
+  cek_prosedur_sesuai: SelfAuditAnswer
+  cek_berkas_lengkap: SelfAuditAnswer
+  cek_grouper_wajar: SelfAuditAnswer
+  catatan_pembelajaran?: string | null
+  status_pre_submit?: SelfAuditStatus
+}
+
+export interface UpdateSelfAuditPayload {
+  no_sep?: string
+  tgl_audit?: string
+  smf_code?: string
+  kode_koder?: string
+  auditor_name?: string | null
+  cek_du_konsisten?: SelfAuditAnswer
+  cek_ds_berbukti?: SelfAuditAnswer
+  cek_ds_tidak_terlewat?: SelfAuditAnswer
+  cek_spesifik_query?: SelfAuditAnswer
+  cek_kamus_im_benar?: SelfAuditAnswer
+  cek_prosedur_sesuai?: SelfAuditAnswer
+  cek_berkas_lengkap?: SelfAuditAnswer
+  cek_grouper_wajar?: SelfAuditAnswer
+  catatan_pembelajaran?: string | null
+  status_pre_submit?: SelfAuditStatus
+}
+
+export interface SelfAuditCategoryMetric {
+  item_key: SelfAuditCheckKey | string
+  label: string
+  temuan_count: number
+  checked_count: number
+  temuan_pct: number | null
+}
+
+export interface SelfAuditKoderMetric {
+  kode_koder: string
+  total_berkas: number
+  zero_finding_count: number
+  zero_finding_pct: number | null
+  total_temuan: number
+  rata_temuan_per_berkas: number | null
+}
+
+export interface SelfAuditSummary {
+  total_berkas: number
+  siap_kirim_count: number
+  perlu_perbaikan_count: number
+  zero_finding_count: number
+  zero_finding_pct: number | null
+  total_temuan: number
+  rata_temuan_per_berkas: number | null
+  by_category: SelfAuditCategoryMetric[]
+  by_koder: SelfAuditKoderMetric[]
+}
+
 // ---------------------------------------------------------------------------
 // Wave 3 Analytics & Operational DTOs (D10, D13, D14) — 100% Zero PII
 // Exact 1:1 mirror of Phase 3 Backend API contracts

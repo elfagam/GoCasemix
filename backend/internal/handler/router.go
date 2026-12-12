@@ -29,6 +29,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 	authH := NewAuthHandler(deps.Repo, deps.Tokens, deps.Config.EnableIDRG)
 	dashH := NewDashboardHandler(deps.Repo, deps.Config.EnableIDRG)
 	opH := NewOperationalHandler(deps.Repo, deps.Engine, deps.Config.EnableIDRG)
+	selfAuditH := NewSelfAuditHandler(deps.Repo, deps.Config.EnableIDRG)
 	reconH := NewReconciliationHandler(deps.Repo, deps.Config.EnableIDRG)
 	auditHRH := NewAuditHRHandler(deps.Repo, deps.Config.EnableIDRG)
 	exportH := NewExportHandler(deps.Repo)
@@ -172,6 +173,34 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.Handle("POST /api/v1/coding-audits",
 		authMW(auditWriteMW(http.HandlerFunc(opH.CreateCodingAudit))),
 	)
+
+	// Modul A: Kit Self-Audit 8 Butir Pre-Submit & .xlsx (canonical + alias paths)
+	for _, prefix := range []string{"/api/v1/coding-self-audits", "/api/v1/self-audits"} {
+		mux.Handle("GET "+prefix,
+			authMW(middleware.RequirePermission(auth.PermDashboardCodingIDRG)(smfMW(http.HandlerFunc(selfAuditH.List)))),
+		)
+		mux.Handle("GET "+prefix+"/summary",
+			authMW(middleware.RequirePermission(auth.PermDashboardCodingIDRG)(smfMW(http.HandlerFunc(selfAuditH.Summary)))),
+		)
+		mux.Handle("POST "+prefix,
+			authMW(opWriteMW(smfMW(http.HandlerFunc(selfAuditH.Upsert)))),
+		)
+		mux.Handle("PATCH "+prefix+"/{id}",
+			authMW(opWriteMW(smfMW(http.HandlerFunc(selfAuditH.Patch)))),
+		)
+		mux.Handle("DELETE "+prefix+"/{id}",
+			authMW(opWriteMW(smfMW(http.HandlerFunc(selfAuditH.Delete)))),
+		)
+		mux.Handle("GET "+prefix+"/template.xlsx",
+			authMW(opWriteMW(http.HandlerFunc(selfAuditH.DownloadTemplateXLSX))),
+		)
+		mux.Handle("GET "+prefix+"/export.xlsx",
+			authMW(pendingExportMW(smfMW(http.HandlerFunc(selfAuditH.ExportXLSX)))),
+		)
+		mux.Handle("POST "+prefix+"/import.xlsx",
+			authMW(opWriteMW(smfMW(http.HandlerFunc(selfAuditH.ImportXLSX)))),
+		)
+	}
 
 	mux.Handle("GET /api/v1/idrg-parallel",
 		authMW(middleware.RequirePermission(auth.PermDashboardCodingIDRG)(smfMW(http.HandlerFunc(opH.ListIDRGParallel)))),
