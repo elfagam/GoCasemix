@@ -1,0 +1,699 @@
+package repository
+
+import (
+	"context"
+	"sort"
+	"time"
+
+	"github.com/rsas/gocasemix/backend/internal/metrics"
+)
+
+func (r *MemoryRepository) seedWave2Defaults(now time.Time) {
+	y := now.Year()
+	tTrue, tFalse := true, false
+
+	// Populate INA-CBG severity on existing Wave 1 claims for D07 baseline
+	if c, ok := r.claims["1801R0010127V000001"]; ok {
+		c.INACBGCode = "A-4-10-II"
+		c.SeverityINACBG = "II"
+	}
+	if c, ok := r.claims["1801R0010127V000002"]; ok {
+		c.INACBGCode = "K-1-12-III"
+		c.SeverityINACBG = "III"
+	}
+	if c, ok := r.claims["1801R0010127V000003"]; ok {
+		c.INACBGCode = "P-8-10-I"
+		c.SeverityINACBG = "I"
+	}
+
+	// Add unsent claims (tgl_kirim_klaim == nil) across D04 aging buckets
+	unsentClaims := []*memClaim{
+		{
+			NoSEP: "1801R0010127V000004", TglPulang: now.AddDate(0, 0, -15),
+			JenisRawat: "RI", SMFCode: "PENYAKIT_DALAM", KelasRawat: "KELAS_2", KodeDPJP: "DPJP-PD-02",
+			BiayaRiilRS: 5500000, LOSHari: 4, IsResume24Jam: &tTrue,
+			KelompokKasus: "Infeksi & Penyakit Dalam", INACBGCode: "A-4-10-I", SeverityINACBG: "I",
+			TarifINACBG: 6200000, TglKirimKlaim: nil, StatusKlaim: "BELUM_KIRIM", SIMRSUpdatedAt: now,
+		},
+		{
+			NoSEP: "1801R0010127V000005", TglPulang: now.AddDate(0, 0, -75),
+			JenisRawat: "RI", SMFCode: "BEDAH", KelasRawat: "KELAS_1", KodeDPJP: "DPJP-BD-02",
+			BiayaRiilRS: 11200000, LOSHari: 8, IsResume24Jam: &tFalse,
+			KelompokKasus: "Prosedur Bedah Mayor", INACBGCode: "K-1-12-II", SeverityINACBG: "II",
+			TarifINACBG: 10500000, TglKirimKlaim: nil, StatusKlaim: "BELUM_KIRIM", SIMRSUpdatedAt: now,
+		},
+	}
+	for _, c := range unsentClaims {
+		r.claims[c.NoSEP] = c
+	}
+
+	// Seed public holidays (example national holiday)
+	r.publicHolidays = []time.Time{
+		time.Date(y, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(y, 8, 17, 0, 0, 0, 0, time.UTC),
+	}
+
+	// Seed claim_pendings (1 open overdue MEDIS, 1 open on-time KODING)
+	telaah := now.AddDate(0, 0, -7).Format("2006-01-02")
+	r.pendings = []ClaimPendingRecord{
+		{
+			ID:                r.nextID(),
+			NoSEP:             "1801R0010127V000002",
+			SMFCode:           "BEDAH",
+			TglUmpanBalik:     now.AddDate(0, 0, -10).Format("2006-01-02"),
+			Kategori:          "MEDIS",
+			Penyebab:          "INDIKASI_RANAP",
+			UnitAsal:          "RAWAT_INAP",
+			NilaiKlaim:        12000000,
+			PICName:           "dr. Bedah PIC",
+			TenggatInternal:   now.AddDate(0, 0, -3).Format("2006-01-02"),
+			TenggatTelaahDPJP: &telaah,
+			Hasil:             "TERBUKA",
+			Catatan:           "Menunggu klarifikasi indikasi rawat inap DPJP",
+			CreatedAt:         now,
+			UpdatedAt:         now,
+		},
+		{
+			ID:              r.nextID(),
+			NoSEP:           "1801R0010127V000001",
+			SMFCode:         "PENYAKIT_DALAM",
+			TglUmpanBalik:   now.AddDate(0, 0, -1).Format("2006-01-02"),
+			Kategori:        "KODING",
+			Penyebab:        "KODE_DIAGNOSIS",
+			UnitAsal:        "CASEMIX",
+			NilaiKlaim:      8500000,
+			PICName:         "Koder Casemix 01",
+			TenggatInternal: now.AddDate(0, 0, 3).Format("2006-01-02"),
+			Hasil:           "TERBUKA",
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		},
+	}
+
+	// Seed claim_disputes (1 open >60d)
+	sep2 := "1801R0010127V000002"
+	r.disputes = []ClaimDisputeRecord{
+		{
+			ID:             r.nextID(),
+			NoSEP:          &sep2,
+			TglAjukan:      now.AddDate(0, 0, -70).Format("2006-01-02"),
+			PokokPerbedaan: "Perbedaan interpretasi prosedur bedah mayor",
+			SMFCode:        "BEDAH",
+			JumlahKasus:    1,
+			NilaiDiajukan:  12000000,
+			Tingkat:        "TKMKB_CABANG",
+			Status:         "PROSES",
+			NilaiDisetujui: 0,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		},
+	}
+
+	// Seed dpjp_queries (1 answered <=48h, 1 open >48h)
+	q1Ask := now.Add(-40 * time.Hour)
+	q1Ans := q1Ask.Add(18 * time.Hour)
+	dur1 := 18.0
+	ok48 := true
+	q2Ask := now.Add(-60 * time.Hour)
+	r.dpjpQueries = []DPJPQueryRecord{
+		{
+			ID:            r.nextID(),
+			NoSEP:         "1801R0010127V000001",
+			WaktuQuery:    q1Ask,
+			SMFCode:       "PENYAKIT_DALAM",
+			KodeDPJP:      "DPJP-PD-01",
+			Isu:           "Konfirmasi diagnosis sekunder sepsis",
+			WaktuJawab:    &q1Ans,
+			KodeBerubah:   &tTrue,
+			DurasiJam:     &dur1,
+			TepatWaktu48j: &ok48,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		},
+		{
+			ID:         r.nextID(),
+			NoSEP:      "1801R0010127V000002",
+			WaktuQuery: q2Ask,
+			SMFCode:    "BEDAH",
+			KodeDPJP:   "DPJP-BD-01",
+			Isu:        "Klarifikasi detail tindakan operasi",
+			CreatedAt:  now,
+			UpdatedAt:  now,
+		},
+	}
+
+	// Seed coding_audits (with required smf_code per C1)
+	r.codingAudits = []CodingAuditRecord{
+		{
+			ID: r.nextID(), Tahun: y, Bulan: 1, KodeKoder: "KDR-01", SMFCode: "PENYAKIT_DALAM",
+			Sampel: 20, Benar: 19, SalahBerdampakTarif: 1, KesalahanUtama: "Diagnosis sekunder tidak tercatat",
+			CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			ID: r.nextID(), Tahun: y, Bulan: 1, KodeKoder: "KDR-02", SMFCode: "BEDAH",
+			Sampel: 20, Benar: 19, SalahBerdampakTarif: 0, KesalahanUtama: "Kode prosedur kurang spesifik",
+			CreatedAt: now, UpdatedAt: now,
+		},
+	}
+}
+
+func (r *MemoryRepository) nextID() int64 {
+	id := r.nextOpID
+	r.nextOpID++
+	return id
+}
+
+func (r *MemoryRepository) ListPublicHolidays(_ context.Context) ([]time.Time, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]time.Time, len(r.publicHolidays))
+	copy(out, r.publicHolidays)
+	return out, nil
+}
+
+func (r *MemoryRepository) LookupClaimBySEP(_ context.Context, noSEP string) (*ClaimLookup, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	c, ok := r.claims[noSEP]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return &ClaimLookup{
+		NoSEP:          c.NoSEP,
+		SMFCode:        c.SMFCode,
+		JenisRawat:     c.JenisRawat,
+		KodeDPJP:       c.KodeDPJP,
+		INACBGCode:     c.INACBGCode,
+		SeverityINACBG: c.SeverityINACBG,
+		TarifINACBG:    c.TarifINACBG,
+	}, nil
+}
+
+func parseDateStr(s string) (time.Time, bool) {
+	t, err := time.Parse("2006-01-02", s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+func (r *MemoryRepository) QueryD03Inputs(_ context.Context, filter DashboardFilter) ([]metrics.D03PendingItem, []metrics.D03DisputeItem, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var pendings []metrics.D03PendingItem
+	for _, p := range r.pendings {
+		if filter.SMFCode != "" && p.SMFCode != filter.SMFCode {
+			continue
+		}
+		if t, ok := parseDateStr(p.TglUmpanBalik); ok {
+			if filter.Tahun > 0 && t.Year() != filter.Tahun {
+				continue
+			}
+			if filter.Bulan != nil && int(t.Month()) != *filter.Bulan {
+				continue
+			}
+		}
+		if filter.JenisRawat != "" {
+			if c, ok := r.claims[p.NoSEP]; ok && c.JenisRawat != filter.JenisRawat {
+				continue
+			}
+		}
+		tenggat, _ := parseDateStr(p.TenggatInternal)
+		var selesai *time.Time
+		if p.TglSelesai != nil && *p.TglSelesai != "" {
+			if ts, ok := parseDateStr(*p.TglSelesai); ok {
+				selesai = &ts
+			}
+		}
+		pendings = append(pendings, metrics.D03PendingItem{
+			Kategori:        p.Kategori,
+			Penyebab:        p.Penyebab,
+			UnitAsal:        p.UnitAsal,
+			SMFCode:         p.SMFCode,
+			NilaiKlaim:      p.NilaiKlaim,
+			TenggatInternal: tenggat,
+			TglSelesai:      selesai,
+		})
+	}
+
+	var disputes []metrics.D03DisputeItem
+	for _, d := range r.disputes {
+		if filter.SMFCode != "" && d.SMFCode != filter.SMFCode {
+			continue
+		}
+		if t, ok := parseDateStr(d.TglAjukan); ok {
+			if filter.Tahun > 0 && t.Year() != filter.Tahun && d.Status != "PROSES" {
+				continue
+			}
+			if filter.Bulan != nil && int(t.Month()) != *filter.Bulan && d.Status != "PROSES" {
+				continue
+			}
+		}
+		tglAjukan, _ := parseDateStr(d.TglAjukan)
+		disputes = append(disputes, metrics.D03DisputeItem{
+			SMFCode:       d.SMFCode,
+			TglAjukan:     tglAjukan,
+			Status:        d.Status,
+			JumlahKasus:   int64(d.JumlahKasus),
+			NilaiDiajukan: d.NilaiDiajukan,
+		})
+	}
+
+	return pendings, disputes, nil
+}
+
+func (r *MemoryRepository) QueryD04Claims(_ context.Context, filter DashboardFilter) ([]metrics.D04RawClaim, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var out []metrics.D04RawClaim
+	for _, c := range r.claims {
+		if c.TglKirimKlaim != nil {
+			continue
+		}
+		if filter.JenisRawat != "" && c.JenisRawat != filter.JenisRawat {
+			continue
+		}
+		if filter.SMFCode != "" && c.SMFCode != filter.SMFCode {
+			continue
+		}
+		out = append(out, metrics.D04RawClaim{
+			SMFCode:     c.SMFCode,
+			TglPulang:   c.TglPulang,
+			Count:       1,
+			TarifINACBG: c.TarifINACBG,
+		})
+	}
+	return out, nil
+}
+
+func (r *MemoryRepository) QueryD05Rows(_ context.Context, filter DashboardFilter) ([]metrics.D05AuditRow, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var out []metrics.D05AuditRow
+	for _, a := range r.codingAudits {
+		if filter.Tahun > 0 && a.Tahun != filter.Tahun {
+			continue
+		}
+		if filter.Bulan != nil && a.Bulan != *filter.Bulan {
+			continue
+		}
+		if filter.SMFCode != "" && a.SMFCode != filter.SMFCode {
+			continue
+		}
+		out = append(out, metrics.D05AuditRow{
+			KodeKoder:           a.KodeKoder,
+			SMFCode:             a.SMFCode,
+			Sampel:              int64(a.Sampel),
+			Benar:               int64(a.Benar),
+			SalahBerdampakTarif: int64(a.SalahBerdampakTarif),
+		})
+	}
+	return out, nil
+}
+
+func (r *MemoryRepository) QueryD06D07Rows(_ context.Context, filter DashboardFilter) ([]metrics.D06RowInput, []metrics.D07RowInput, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	d06Map := make(map[string]*metrics.D06RowInput)
+	var d07Rows []metrics.D07RowInput
+
+	for _, c := range r.claims {
+		if !matchesClaimFilter(c, filter) {
+			continue
+		}
+		agg, ok := d06Map[c.SMFCode]
+		if !ok {
+			agg = &metrics.D06RowInput{SMFCode: c.SMFCode}
+			d06Map[c.SMFCode] = agg
+		}
+		agg.TotalSEP++
+		if c.TarifIDRGSimulasi != nil {
+			agg.ParalelCount++
+			agg.SumTarifINACBGParalel += c.TarifINACBG
+			agg.SumTarifIDRGSimulasi += *c.TarifIDRGSimulasi
+		}
+
+		sevIDRG := "NONE"
+		if c.SeverityIDRG != nil && *c.SeverityIDRG != "" {
+			sevIDRG = *c.SeverityIDRG
+		}
+		sevINACBG := c.SeverityINACBG
+		if sevINACBG == "" {
+			sevINACBG = "NONE"
+		}
+		d07Rows = append(d07Rows, metrics.D07RowInput{
+			SeverityINACBG: sevINACBG,
+			SeverityIDRG:   sevIDRG,
+			Count:          1,
+		})
+	}
+
+	d06Rows := make([]metrics.D06RowInput, 0, len(d06Map))
+	for _, v := range d06Map {
+		d06Rows = append(d06Rows, *v)
+	}
+	return d06Rows, d07Rows, nil
+}
+
+func (r *MemoryRepository) QueryD08Queries(_ context.Context, filter DashboardFilter) ([]metrics.D08QueryItem, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var out []metrics.D08QueryItem
+	for _, q := range r.dpjpQueries {
+		if filter.SMFCode != "" && q.SMFCode != filter.SMFCode {
+			continue
+		}
+		if filter.Tahun > 0 && q.WaktuQuery.Year() != filter.Tahun && q.WaktuJawab != nil {
+			continue
+		}
+		if filter.Bulan != nil && int(q.WaktuQuery.Month()) != *filter.Bulan && q.WaktuJawab != nil {
+			continue
+		}
+		out = append(out, metrics.D08QueryItem{
+			KodeDPJP:    q.KodeDPJP,
+			SMFCode:     q.SMFCode,
+			WaktuQuery:  q.WaktuQuery,
+			WaktuJawab:  q.WaktuJawab,
+			DurasiJam:   q.DurasiJam,
+			KodeBerubah: q.KodeBerubah,
+		})
+	}
+	return out, nil
+}
+
+func enrichPendingOverdue(p ClaimPendingRecord, asOfDate time.Time) ClaimPendingRecord {
+	tenggat, ok := parseDateStr(p.TenggatInternal)
+	var selesai *time.Time
+	if p.TglSelesai != nil && *p.TglSelesai != "" {
+		if ts, okS := parseDateStr(*p.TglSelesai); okS {
+			selesai = &ts
+		}
+	}
+	if ok {
+		p.IsOverdue = metrics.IsPendingOverdue(tenggat, selesai, asOfDate)
+	}
+	return p
+}
+
+func (r *MemoryRepository) ListClaimPendings(_ context.Context, filter OperationalFilter, asOfDate time.Time) ([]ClaimPendingRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	out := make([]ClaimPendingRecord, 0, len(r.pendings))
+	for _, p := range r.pendings {
+		if filter.SMFCode != "" && p.SMFCode != filter.SMFCode {
+			continue
+		}
+		if filter.Status != "" && p.Hasil != filter.Status {
+			continue
+		}
+		if filter.NoSEP != "" && p.NoSEP != filter.NoSEP {
+			continue
+		}
+		out = append(out, enrichPendingOverdue(p, asOfDate))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
+}
+
+func (r *MemoryRepository) GetClaimPendingByID(_ context.Context, id int64, asOfDate time.Time) (*ClaimPendingRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, p := range r.pendings {
+		if p.ID == id {
+			cp := enrichPendingOverdue(p, asOfDate)
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (r *MemoryRepository) CreateClaimPending(_ context.Context, rec ClaimPendingRecord) (ClaimPendingRecord, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().UTC()
+	rec.ID = r.nextID()
+	rec.CreatedAt = now
+	rec.UpdatedAt = now
+	if rec.Hasil == "" {
+		rec.Hasil = "TERBUKA"
+	}
+	if rec.SMFCode == "" {
+		if c, ok := r.claims[rec.NoSEP]; ok {
+			rec.SMFCode = c.SMFCode
+		}
+	}
+	r.pendings = append(r.pendings, rec)
+	return enrichPendingOverdue(rec, now), nil
+}
+
+func (r *MemoryRepository) UpdateClaimPending(_ context.Context, rec ClaimPendingRecord) (ClaimPendingRecord, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().UTC()
+	for i := range r.pendings {
+		if r.pendings[i].ID == rec.ID {
+			rec.CreatedAt = r.pendings[i].CreatedAt
+			rec.UpdatedAt = now
+			r.pendings[i] = rec
+			return enrichPendingOverdue(rec, now), nil
+		}
+	}
+	return ClaimPendingRecord{}, ErrNotFound
+}
+
+func (r *MemoryRepository) ListClaimDisputes(_ context.Context, filter OperationalFilter) ([]ClaimDisputeRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]ClaimDisputeRecord, 0, len(r.disputes))
+	for _, d := range r.disputes {
+		if filter.SMFCode != "" && d.SMFCode != filter.SMFCode {
+			continue
+		}
+		if filter.Status != "" && d.Status != filter.Status {
+			continue
+		}
+		out = append(out, d)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
+}
+
+func (r *MemoryRepository) GetClaimDisputeByID(_ context.Context, id int64) (*ClaimDisputeRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, d := range r.disputes {
+		if d.ID == id {
+			cp := d
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (r *MemoryRepository) CreateClaimDispute(_ context.Context, rec ClaimDisputeRecord) (ClaimDisputeRecord, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().UTC()
+	rec.ID = r.nextID()
+	rec.CreatedAt = now
+	rec.UpdatedAt = now
+	if rec.Status == "" {
+		rec.Status = "PROSES"
+	}
+	if rec.JumlahKasus <= 0 {
+		rec.JumlahKasus = 1
+	}
+	r.disputes = append(r.disputes, rec)
+	return rec, nil
+}
+
+func (r *MemoryRepository) UpdateClaimDispute(_ context.Context, rec ClaimDisputeRecord) (ClaimDisputeRecord, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().UTC()
+	for i := range r.disputes {
+		if r.disputes[i].ID == rec.ID {
+			rec.CreatedAt = r.disputes[i].CreatedAt
+			rec.UpdatedAt = now
+			r.disputes[i] = rec
+			return rec, nil
+		}
+	}
+	return ClaimDisputeRecord{}, ErrNotFound
+}
+
+func enrichDPJPQuery(q DPJPQueryRecord, slaHours int) DPJPQueryRecord {
+	if slaHours <= 0 {
+		slaHours = 48
+	}
+	if q.WaktuJawab != nil {
+		dur := metrics.ComputeQueryDurationHours(q.WaktuQuery, *q.WaktuJawab)
+		q.DurasiJam = &dur
+		ok := dur <= float64(slaHours)
+		q.TepatWaktu48j = &ok
+	}
+	return q
+}
+
+func (r *MemoryRepository) ListDPJPQueries(_ context.Context, filter OperationalFilter, slaHours int) ([]DPJPQueryRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]DPJPQueryRecord, 0, len(r.dpjpQueries))
+	for _, q := range r.dpjpQueries {
+		if filter.SMFCode != "" && q.SMFCode != filter.SMFCode {
+			continue
+		}
+		if filter.NoSEP != "" && q.NoSEP != filter.NoSEP {
+			continue
+		}
+		out = append(out, enrichDPJPQuery(q, slaHours))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
+}
+
+func (r *MemoryRepository) GetDPJPQueryByID(_ context.Context, id int64, slaHours int) (*DPJPQueryRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, q := range r.dpjpQueries {
+		if q.ID == id {
+			cp := enrichDPJPQuery(q, slaHours)
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (r *MemoryRepository) CreateDPJPQuery(_ context.Context, rec DPJPQueryRecord) (DPJPQueryRecord, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().UTC()
+	rec.ID = r.nextID()
+	rec.CreatedAt = now
+	rec.UpdatedAt = now
+	if rec.WaktuQuery.IsZero() {
+		rec.WaktuQuery = now
+	}
+	rec = enrichDPJPQuery(rec, 48)
+	r.dpjpQueries = append(r.dpjpQueries, rec)
+	return rec, nil
+}
+
+func (r *MemoryRepository) UpdateDPJPQuery(_ context.Context, rec DPJPQueryRecord, slaHours int) (DPJPQueryRecord, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().UTC()
+	for i := range r.dpjpQueries {
+		if r.dpjpQueries[i].ID == rec.ID {
+			rec.CreatedAt = r.dpjpQueries[i].CreatedAt
+			rec.UpdatedAt = now
+			rec = enrichDPJPQuery(rec, slaHours)
+			r.dpjpQueries[i] = rec
+			return rec, nil
+		}
+	}
+	return DPJPQueryRecord{}, ErrNotFound
+}
+
+func (r *MemoryRepository) ListCodingAudits(_ context.Context, filter OperationalFilter) ([]CodingAuditRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]CodingAuditRecord, 0, len(r.codingAudits))
+	for _, a := range r.codingAudits {
+		if filter.SMFCode != "" && a.SMFCode != filter.SMFCode {
+			continue
+		}
+		if filter.Tahun > 0 && a.Tahun != filter.Tahun {
+			continue
+		}
+		if filter.Bulan != nil && a.Bulan != *filter.Bulan {
+			continue
+		}
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
+}
+
+func (r *MemoryRepository) CreateCodingAudit(_ context.Context, rec CodingAuditRecord) (CodingAuditRecord, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().UTC()
+	for i := range r.codingAudits {
+		a := r.codingAudits[i]
+		if a.Tahun == rec.Tahun && a.Bulan == rec.Bulan && a.KodeKoder == rec.KodeKoder && a.SMFCode == rec.SMFCode {
+			rec.ID = a.ID
+			rec.CreatedAt = a.CreatedAt
+			rec.UpdatedAt = now
+			r.codingAudits[i] = rec
+			return rec, nil
+		}
+	}
+	rec.ID = r.nextID()
+	rec.CreatedAt = now
+	rec.UpdatedAt = now
+	r.codingAudits = append(r.codingAudits, rec)
+	return rec, nil
+}
+
+func (r *MemoryRepository) ListIDRGParallelCases(_ context.Context, filter OperationalFilter) ([]IDRGParallelRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]IDRGParallelRecord, 0, len(r.idrgParallels))
+	for _, p := range r.idrgParallels {
+		if filter.SMFCode != "" && p.SMFCode != filter.SMFCode {
+			continue
+		}
+		if filter.NoSEP != "" && p.NoSEP != filter.NoSEP {
+			continue
+		}
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
+}
+
+func (r *MemoryRepository) UpsertIDRGParallelCase(_ context.Context, rec IDRGParallelRecord) (IDRGParallelRecord, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().UTC()
+
+	// Sync to claims table atomically (in-memory)
+	if c, ok := r.claims[rec.NoSEP]; ok {
+		rec.SMFCode = c.SMFCode
+		rec.INACBGCode = c.INACBGCode
+		rec.SeverityINACBG = c.SeverityINACBG
+		rec.TarifINACBG = c.TarifINACBG
+
+		code := rec.IDRGCode
+		sev := rec.SeverityIDRG
+		tarif := rec.TarifIDRGSimulasi
+		c.IDRGCode = &code
+		c.SeverityIDRG = &sev
+		c.TarifIDRGSimulasi = &tarif
+	}
+	rec.SelisihTarif = rec.TarifIDRGSimulasi - rec.TarifINACBG
+	rec.IsSeverityDrop = metrics.IsSeverityDrop(rec.SeverityINACBG, rec.SeverityIDRG)
+
+	for i := range r.idrgParallels {
+		if r.idrgParallels[i].NoSEP == rec.NoSEP {
+			rec.ID = r.idrgParallels[i].ID
+			rec.CreatedAt = r.idrgParallels[i].CreatedAt
+			rec.UpdatedAt = now
+			r.idrgParallels[i] = rec
+			return rec, nil
+		}
+	}
+
+	rec.ID = r.nextID()
+	rec.CreatedAt = now
+	rec.UpdatedAt = now
+	r.idrgParallels = append(r.idrgParallels, rec)
+	return rec, nil
+}

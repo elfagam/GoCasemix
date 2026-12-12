@@ -117,7 +117,79 @@ func loadTargets(ctx context.Context, repo repository.Repository) metrics.Target
 			if v, err := strconv.Atoi(s.Value); err == nil && v > 0 {
 				targets.LongLOSThresholdDays = v
 			}
+		case "sla_dpjp_query_hours":
+			if v, err := strconv.Atoi(s.Value); err == nil && v > 0 {
+				targets.SLADPJPQueryHours = v
+			}
+		case "sla_pending_admin_koding_bdays":
+			if v, err := strconv.Atoi(s.Value); err == nil && v > 0 {
+				targets.SLAPendingAdminKodingDay = v
+			}
+		case "sla_pending_medis_bdays":
+			if v, err := strconv.Atoi(s.Value); err == nil && v > 0 {
+				targets.SLAPendingMedisDay = v
+			}
+		case "sla_dpjp_telaah_pending_bdays":
+			if v, err := strconv.Atoi(s.Value); err == nil && v > 0 {
+				targets.SLADPJPTealahPendingDay = v
+			}
+		case "d04_green_max_days":
+			if v, err := strconv.Atoi(s.Value); err == nil && v > 0 {
+				targets.D04GreenMaxDays = v
+			}
+		case "d04_yellow_max_days":
+			if v, err := strconv.Atoi(s.Value); err == nil && v > 0 {
+				targets.D04YellowMaxDays = v
+			}
+		case "d04_orange_max_days":
+			if v, err := strconv.Atoi(s.Value); err == nil && v > 0 {
+				targets.D04OrangeMaxDays = v
+			}
+		case "d04_red_max_days":
+			if v, err := strconv.Atoi(s.Value); err == nil && v > 0 {
+				targets.D04RedMaxDays = v
+			}
 		}
 	}
 	return targets
+}
+
+func effectiveEnableIDRG(ctx context.Context, repo repository.Repository, cfgFlag bool) bool {
+	if cfgFlag {
+		return true
+	}
+	settings, err := repo.ListSettings(ctx)
+	if err != nil {
+		return cfgFlag
+	}
+	for _, s := range settings {
+		if s.Key == "enable_idrg" {
+			return strings.EqualFold(strings.TrimSpace(s.Value), "true")
+		}
+	}
+	return cfgFlag
+}
+
+func parseOperationalFilter(r *http.Request) (repository.OperationalFilter, error) {
+	q := r.URL.Query()
+	var f repository.OperationalFilter
+	f.SMFCode = middleware.SMFScopeFromContext(r.Context())
+	f.Status = strings.ToUpper(strings.TrimSpace(q.Get("status")))
+	f.NoSEP = strings.TrimSpace(q.Get("no_sep"))
+
+	if raw := strings.TrimSpace(q.Get("tahun")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 2020 || parsed > 2100 {
+			return f, errInvalidParam("tahun")
+		}
+		f.Tahun = parsed
+	}
+	if raw := strings.TrimSpace(q.Get("bulan")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 12 {
+			return f, errInvalidParam("bulan")
+		}
+		f.Bulan = &parsed
+	}
+	return f, nil
 }

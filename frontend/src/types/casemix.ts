@@ -427,3 +427,373 @@ export interface ClaimSummary {
   severity_idrg: number | null
   tarif_idrg_simulasi: number | null
 }
+
+// ---------------------------------------------------------------------------
+// Wave 2 Analytics DTOs (D03, D04, D05, D06, D07, D08, Watchlist) — Zero PII
+// Exact 1:1 mirror of Phase 2 Backend API contracts
+// ---------------------------------------------------------------------------
+
+/** D03 — Klaim Pending per Kategori/Penyebab & Ringkasan Dispute */
+export type PendingKategori = 'ADMINISTRASI' | 'KODING' | 'MEDIS'
+
+export type PendingHasil =
+  | 'TERBUKA'
+  | 'LAYAK_PENUH'
+  | 'LAYAK_SEBAGIAN'
+  | 'DISPUTE'
+  | 'TIDAK_LAYAK'
+
+export type DisputeTingkat = 'TKMKB_CABANG' | 'TKMKB_PROVINSI' | 'TKMKB_PUSAT' | 'KEMENKES'
+
+export type DisputeStatus =
+  | 'PROSES'
+  | 'DISETUJUI_PENUH'
+  | 'DISETUJUI_SEBAGIAN'
+  | 'DITOLAK'
+  | 'DICABUT'
+
+export type SeverityLevel = '0' | 'I' | 'II' | 'III'
+
+export type PenyebabBedaIDRG = 'D' | 'S' | 'A'
+
+export interface D03CategoryMetric {
+  kategori: PendingKategori | string
+  count: number
+  nominal: number
+  overdue_count: number
+}
+
+export interface D03TopCause {
+  penyebab: string
+  count: number
+  nominal: number
+}
+
+export interface D03Result {
+  total_pending_count: number
+  total_pending_nominal: number
+  overdue_pending_count: number
+  open_pending_count: number
+  by_category: D03CategoryMetric[]
+  top_causes: D03TopCause[]
+  total_dispute_count: number
+  open_dispute_over_60d_count: number
+}
+
+/** D04 — Umur Klaim Belum Terkirim (5 Bucket Warna) */
+export interface D04BucketMetric {
+  bucket: AgingBucket
+  label: string
+  min_days: number
+  max_days: number | null
+  count: number
+  nominal: number
+}
+
+export interface D04SMFMetric {
+  smf_code: string
+  count: number
+  nominal: number
+  over_60d_count: number
+}
+
+export interface D04Result {
+  total_unsent_count: number
+  total_unsent_nominal: number
+  over_60d_count: number
+  over_60d_nominal: number
+  buckets: D04BucketMetric[]
+  by_smf: D04SMFMetric[]
+}
+
+export interface BackendPendingAgingPayload {
+  d03: D03Result
+  d04: D04Result
+  narrative: NarrativePayload | null
+}
+
+export interface PendingAgingBundle {
+  d03: D03Result
+  d04: D04Result
+  narrative: NarrativePayload | null
+  meta?: ApiMeta
+}
+
+/** D05 — Akurasi Koding per Koder */
+export interface D05KoderMetric {
+  kode_koder: string
+  smf_code: string
+  sampel: number
+  benar: number
+  salah_berdampak_tarif: number
+  akurasi_pct: number | null
+  status: MetricTargetStatus
+}
+
+export interface D05Result {
+  target_min_pct: number
+  total_sampel: number
+  total_benar: number
+  salah_berdampak_tarif: number
+  akurasi_koding_tim_pct: number | null
+  status: MetricTargetStatus
+  by_koder: D05KoderMetric[]
+}
+
+/** D06 — Simulasi Tarif iDRG vs INA-CBG */
+export interface D06SMFMetric {
+  smf_code: string
+  paralel_count: number
+  sum_tarif_inacbg_paralel: number
+  sum_tarif_idrg_simulasi: number
+  selisih_tarif_idrg: number | null
+  dampak_persentase_pct: number | null
+}
+
+export interface D06Result {
+  enable_idrg: boolean
+  paralel_count: number
+  total_sep: number
+  sum_tarif_inacbg_paralel: number
+  sum_tarif_idrg_simulasi: number
+  selisih_tarif_idrg: number | null
+  dampak_persentase_pct: number | null
+  by_smf: D06SMFMetric[]
+}
+
+/** D07 — Distribusi Severity & Deteksi Severity Drop */
+export interface D07MatrixCell {
+  severity_inacbg: SeverityLevel | string
+  severity_idrg: SeverityLevel | string
+  count: number
+}
+
+export interface D07Result {
+  enable_idrg: boolean
+  total_paralel: number
+  severity_drop_count: number
+  severity_drop_pct: number | null
+  matrix: D07MatrixCell[]
+}
+
+export interface BackendCodingIdrgPayload {
+  enable_idrg: boolean
+  d05: D05Result
+  d06: D06Result
+  d07: D07Result
+  narrative: NarrativePayload | null
+}
+
+export interface CodingIdrgBundle {
+  enable_idrg: boolean
+  d05: D05Result
+  d06: D06Result
+  d07: D07Result
+  narrative: NarrativePayload | null
+  meta?: ApiMeta
+}
+
+/** D08 — Ketepatan Respons Query DPJP <= 48 Jam */
+export interface D08DPJPMetric {
+  kode_dpjp: string
+  smf_code: string
+  total_query: number
+  terjawab_count: number
+  kepatuhan_sla_pct: number | null
+  rata_durasi_jam: number | null
+  terbuka_lewat_48j_count: number
+}
+
+export interface D08Result {
+  sla_hours: number
+  total_query: number
+  terjawab_count: number
+  tepat_waktu_sla_count: number
+  kepatuhan_sla_pct: number | null
+  rata_durasi_jam: number | null
+  terbuka_lewat_48j_count: number
+  kode_berubah_count: number
+  by_dpjp: D08DPJPMetric[]
+}
+
+export interface BackendDpjpQueriesPayload {
+  d08: D08Result
+  narrative: NarrativePayload | null
+}
+
+export interface DpjpQueriesBundle {
+  d08: D08Result
+  narrative: NarrativePayload | null
+  meta?: ApiMeta
+}
+
+/** Watchlist Prioritas (Ringkasan Eksekutif) */
+export type WatchlistItemSeverity = 'CRITICAL' | 'WARNING' | 'OK'
+
+export interface WatchlistItem {
+  rule_code: string
+  title: string
+  severity: WatchlistItemSeverity
+  metric_value: number
+  threshold_value: number
+  unit: string
+  description: string
+  action_tab: TabRouteName | string
+}
+
+export interface WatchlistData {
+  total_critical: number
+  total_warning: number
+  items: WatchlistItem[]
+  meta?: ApiMeta
+}
+
+// ---------------------------------------------------------------------------
+// Operational CRUD Entities (Phase 2 — 100% Zero PII)
+// ---------------------------------------------------------------------------
+
+export interface ClaimPending {
+  id: number
+  no_sep: string
+  tgl_umpan_balik: string
+  kategori: PendingKategori
+  penyebab: string
+  unit_asal: string
+  nilai_klaim: number
+  pic_user_id?: number | null
+  pic_name: string
+  tenggat_internal: string
+  tenggat_telaah_dpjp?: string | null
+  tgl_selesai?: string | null
+  hasil: PendingHasil
+  catatan?: string | null
+  is_overdue?: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CreatePendingPayload {
+  no_sep: string
+  tgl_umpan_balik: string
+  kategori: PendingKategori
+  penyebab: string
+  unit_asal: string
+  nilai_klaim: number
+  pic_name: string
+  catatan?: string
+}
+
+export interface UpdatePendingPayload {
+  hasil?: PendingHasil
+  tgl_selesai?: string | null
+  penyebab?: string
+  unit_asal?: string
+  pic_name?: string
+  catatan?: string
+}
+
+export interface ClaimDispute {
+  id: number
+  no_sep?: string | null
+  tgl_ajukan: string
+  pokok_perbedaan: string
+  smf_code: string
+  jumlah_kasus: number
+  nilai_diajukan: number
+  tingkat: DisputeTingkat
+  status: DisputeStatus
+  nilai_disetujui: number
+  tgl_keputusan?: string | null
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CreateDisputePayload {
+  no_sep?: string
+  tgl_ajukan: string
+  pokok_perbedaan: string
+  smf_code: string
+  jumlah_kasus: number
+  nilai_diajukan: number
+  tingkat: DisputeTingkat
+}
+
+export interface UpdateDisputePayload {
+  status?: DisputeStatus
+  nilai_disetujui?: number
+  tgl_keputusan?: string | null
+  tingkat?: DisputeTingkat
+}
+
+export interface DPJPQuery {
+  id: number
+  no_sep: string
+  waktu_query: string
+  smf_code: string
+  kode_dpjp: string
+  isu: string
+  waktu_jawab?: string | null
+  kode_berubah?: boolean | null
+  durasi_jam?: number | null
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CreateDPJPQueryPayload {
+  no_sep: string
+  waktu_query: string
+  smf_code: string
+  kode_dpjp: string
+  isu: string
+}
+
+export interface UpdateDPJPQueryPayload {
+  waktu_jawab: string
+  kode_berubah: boolean
+}
+
+export interface CodingAudit {
+  id: number
+  tahun: number
+  bulan: number
+  kode_koder: string
+  smf_code: string
+  sampel: number
+  benar: number
+  salah_berdampak_tarif: number
+  kesalahan_utama?: string | null
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CreateCodingAuditPayload {
+  tahun: number
+  bulan: number
+  kode_koder: string
+  smf_code: string
+  sampel: number
+  benar: number
+  salah_berdampak_tarif: number
+  kesalahan_utama?: string
+}
+
+export interface IDRGParallelCase {
+  id: number
+  no_sep: string
+  idrg_code: string
+  severity_idrg: SeverityLevel
+  tarif_idrg_simulasi: number
+  penyebab_beda?: PenyebabBedaIDRG | null
+  catatan?: string | null
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CreateIDRGParallelPayload {
+  no_sep: string
+  idrg_code: string
+  severity_idrg: SeverityLevel
+  tarif_idrg_simulasi: number
+  penyebab_beda?: PenyebabBedaIDRG | null
+  catatan?: string
+}

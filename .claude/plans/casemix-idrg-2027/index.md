@@ -291,10 +291,10 @@ flowchart TD
 - `frontend/src/views/tabs/{PendingUmurTab.vue,KodingIDRGTab.vue,DokumentasiTab.vue}`
 
 **Checklist:**
-- [ ] Implementasi CRUD API `claim_pendings`, `claim_disputes`, `dpjp_queries`, `coding_audits`, `idrg_parallel_cases` dengan *auto-lookup* via `no_sep` dan pencatatan `audit_logs`.
-- [ ] Implementasi kalkulator otomatis: tenggat pending (3 hari kerja Admin/Koding, 5 hari kerja Medis selaras telaah DPJP 2 hari kerja `FRM-016`), umur klaim `D04` (5 bucket warna dari `system_settings`), SLA respons *query* DPJP (48 jam), dan deteksi *severity drop* iDRG.
-- [ ] Implementasi `ENABLE_IDRG` *feature flag* & *graceful fallback* pada API dan UI `D06`–`D07`.
-- [ ] Implementasi Frontend: Form operasional + Tab Pending & Umur (`D03`, `D04`), Tab Koding & iDRG (`D05`–`D07`), Lengkapi Tab Dokumentasi (`D08`), dan hubungkan seluruh sinyal merah ke **Watchlist Tab Ringkasan**.
+- [x] Implementasi CRUD API `claim_pendings`, `claim_disputes`, `dpjp_queries`, `coding_audits`, `idrg_parallel_cases` dengan *auto-lookup* via `no_sep` dan pencatatan `audit_logs`.
+- [x] Implementasi kalkulator otomatis: tenggat pending (3 hari kerja Admin/Koding, 5 hari kerja Medis selaras telaah DPJP 2 hari kerja `FRM-016`), umur klaim `D04` (5 bucket warna dari `system_settings`), SLA respons *query* DPJP (48 jam), dan deteksi *severity drop* iDRG.
+- [x] Implementasi `ENABLE_IDRG` *feature flag* & *graceful fallback* pada API dan UI `D06`–`D07`.
+- [x] Implementasi Frontend: Form operasional + Tab Pending & Umur (`D03`, `D04`), Tab Koding & iDRG (`D05`–`D07`), Lengkapi Tab Dokumentasi (`D08`), dan hubungkan seluruh sinyal merah ke **Watchlist Tab Ringkasan**.
 
 **Verification Gate Phase 2:**
 - `go test ./...` lulus untuk seluruh *test vectors* `D03`–`D08`, termasuk skenario `ENABLE_IDRG=false` (kolom iDRG `NULL`) dan `ENABLE_IDRG=true`.

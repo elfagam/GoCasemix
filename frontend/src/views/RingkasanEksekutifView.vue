@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import type { EChartsCoreOption } from 'echarts'
-import { AlertCircle, BellRing, RefreshCw } from 'lucide-vue-next'
+import { AlertCircle, ArrowRight, BellRing, CheckCircle2, RefreshCw } from 'lucide-vue-next'
 import BaseChart from '@/components/BaseChart.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import KpiCard from '@/components/KpiCard.vue'
 import NarrativeCard from '@/components/NarrativeCard.vue'
-import { ApiError, fetchDashboardSummary } from '@/lib/api'
+import { ApiError, fetchDashboardSummary, fetchWatchlist } from '@/lib/api'
 import {
+  formatDecimal,
   formatInteger,
   formatPercent,
   formatRupiah,
@@ -15,44 +17,147 @@ import {
   SHORT_MONTH_LABELS,
 } from '@/lib/format'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import type {
   D01SummaryData,
   D02MonthlyPoint,
   KpiTargetStatus,
   NarrativePayload,
+  TabRouteName,
+  WatchlistData,
+  WatchlistItem,
 } from '@/types/casemix'
 
+const router = useRouter()
 const appStore = useAppStore()
+const authStore = useAuthStore()
 
 const loading = ref(false)
+const watchlistLoading = ref(false)
 const errorMessage = ref<string | null>(null)
 const d01 = ref<D01SummaryData | null>(null)
 const d02Points = ref<D02MonthlyPoint[]>([])
 const apiNarrative = ref<NarrativePayload | null>(null)
 const generatedAt = ref<string | null>(null)
+const watchlist = ref<WatchlistData | null>(null)
 
 async function loadData(): Promise<void> {
   loading.value = true
+  watchlistLoading.value = true
   errorMessage.value = null
   try {
-    const bundle = await fetchDashboardSummary(appStore.filters)
-    d01.value = bundle.d01
-    d02Points.value = bundle.d02?.points ?? []
-    apiNarrative.value = bundle.narrative
-    generatedAt.value = bundle.meta?.generated_at ?? null
-    if (bundle.meta?.enable_idrg !== undefined) {
-      appStore.enableIdrg = bundle.meta.enable_idrg
-    }
-  } catch (err) {
-    if (err instanceof ApiError) {
-      errorMessage.value = `${err.message} (${err.code})`
+    const [summaryRes, watchlistRes] = await Promise.allSettled([
+      fetchDashboardSummary(appStore.filters),
+      fetchWatchlist(appStore.filters),
+    ])
+
+    if (summaryRes.status === 'fulfilled') {
+      const bundle = summaryRes.value
+      d01.value = bundle.d01
+      d02Points.value = bundle.d02?.points ?? []
+      apiNarrative.value = bundle.narrative
+      generatedAt.value = bundle.meta?.generated_at ?? null
+      if (bundle.meta?.enable_idrg !== undefined) {
+        appStore.enableIdrg = bundle.meta.enable_idrg
+      }
     } else {
-      errorMessage.value = 'Gagal memuat data Ringkasan Eksekutif (D01–D02) dari server.'
+      const err = summaryRes.reason
+      if (err instanceof ApiError) {
+        errorMessage.value = `${err.message} (${err.code})`
+      } else {
+        errorMessage.value = 'Gagal memuat data Ringkasan Eksekutif (D01–D02) dari server.'
+      }
+    }
+
+    if (watchlistRes.status === 'fulfilled') {
+      watchlist.value = watchlistRes.value
+    } else {
+      watchlist.value = null
     }
   } finally {
     loading.value = false
+    watchlistLoading.value = false
   }
 }
+
+const VALID_TABS: ReadonlySet<string> = new Set<TabRouteName>([
+  'ringkasan',
+  'pending-umur',
+  'koding-idrg',
+  'query-dpjp',
+  'biaya-rekonsiliasi',
+  'audit-sdm',
+])
+
+const ACTION_TAB_ALIASES: Record<string, TabRouteName> = {
+  'pending-aging': 'pending-umur',
+  'coding-idrg': 'koding-idrg',
+  documentation: 'query-dpjp',
+  'dpjp-queries': 'query-dpjp',
+  'cost-analysis': 'biaya-rekonsiliasi',
+}
+
+function resolveActionTab(rawTab: string | undefined): TabRouteName | null {
+  if (!rawTab) return null
+  const normalized = rawTab.replace(/^\//, '').trim().toLowerCase()
+  if (normalized in ACTION_TAB_ALIASES) return ACTION_TAB_ALIASES[normalized] ?? null
+  if (VALID_TABS.has(normalized)) return normalized as TabRouteName
+  return null
+}
+
+function canNavigateToTab(rawTab: string | undefined): boolean {
+  const tab = resolveActionTab(rawTab)
+  if (!tab) return false
+  return authStore.canAccessRoute(tab)
+}
+
+function navigateToWatchlistTab(rawTab: string | undefined): void {
+  const tab = resolveActionTab(rawTab)
+  if (!tab || !authStore.canAccessRoute(tab)) return
+  void router.push({ name: tab })
+}
+
+function formatWatchlistValue(val: number, unit: string): string {
+  const u = (unit || '').trim()
+  const upper = u.toUpperCase()
+  if (u === '%' || upper === 'PCT' || upper === 'PERCENT') {
+    return formatPercent(val)
+  }
+  if (upper === 'RP' || upper === 'IDR') {
+    return formatRupiahCompact(val)
+  }
+  const unitLabels: Record<string, string> = {
+    COUNT: 'kasus',
+    HOURS: 'jam',
+    CALENDAR_DAYS: 'hari',
+    BUSINESS_DAYS: 'hari kerja',
+  }
+  const suffix = unitLabels[upper] ?? u
+  if (Number.isInteger(val)) {
+    return suffix ? `${formatInteger(val)} ${suffix}` : formatInteger(val)
+  }
+  return suffix ? `${formatDecimal(val)} ${suffix}` : formatDecimal(val)
+}
+
+function watchlistBadgeClass(severity: WatchlistItem['severity']): string {
+  if (severity === 'CRITICAL') {
+    return 'bg-rose-100 text-rose-800 ring-1 ring-rose-300'
+  }
+  if (severity === 'WARNING') {
+    return 'bg-amber-100 text-amber-800 ring-1 ring-amber-300'
+  }
+  return 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+}
+
+const sortedWatchlistItems = computed<WatchlistItem[]>(() => {
+  const items = watchlist.value?.items ?? []
+  const rank: Record<WatchlistItem['severity'], number> = {
+    CRITICAL: 0,
+    WARNING: 1,
+    OK: 2,
+  }
+  return [...items].sort((a, b) => (rank[a.severity] ?? 3) - (rank[b.severity] ?? 3))
+})
 
 watch(
   () => [
@@ -366,46 +471,108 @@ const d02ChartOption = computed<EChartsCoreOption | null>(() => {
         />
       </div>
 
-      <!-- Watchlist Summary Panel (Wave 2 Integration Slot) -->
+      <!-- Watchlist Prioritas Panel (Live Wave 2) -->
       <div class="card-surface print-avoid-break flex flex-col justify-between p-5">
         <div>
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
-              <BellRing class="h-4 w-4 text-amber-600" />
-              <h2 class="text-sm font-bold text-slate-900">Watchlist Peringatan Dini</h2>
+              <BellRing class="h-4 w-4 text-rose-600" />
+              <h2 class="text-sm font-bold text-slate-900">Watchlist Prioritas</h2>
             </div>
-            <span class="badge-pill bg-amber-50 text-amber-800">Gelombang 2</span>
+            <div class="flex items-center gap-1.5">
+              <span
+                class="badge-pill text-[10px] font-bold"
+                :class="
+                  (watchlist?.total_critical ?? 0) > 0
+                    ? 'bg-rose-100 text-rose-800 ring-1 ring-rose-300'
+                    : 'bg-slate-100 text-slate-600'
+                "
+              >
+                {{ formatInteger(watchlist?.total_critical ?? 0) }} Kritis
+              </span>
+              <span
+                class="badge-pill text-[10px] font-bold"
+                :class="
+                  (watchlist?.total_warning ?? 0) > 0
+                    ? 'bg-amber-100 text-amber-800 ring-1 ring-amber-300'
+                    : 'bg-slate-100 text-slate-600'
+                "
+              >
+                {{ formatInteger(watchlist?.total_warning ?? 0) }} Peringatan
+              </span>
+            </div>
           </div>
-          <p class="mt-1.5 text-xs leading-relaxed text-slate-500">
-            Agregasi sinyal merah otomatis dari Pending lewat tenggat, Umur Klaim &gt; 60 hari,
-            Dispute &gt; 60 hari, Query DPJP &gt; 48 jam, dan Piutang jatuh tempo (100% Zero PII).
+          <p class="mt-1 text-xs leading-relaxed text-slate-500">
+            Deteksi dini otomatis lintas indikator (Zero PII) — klik tindak lanjut untuk menuju tab terkait.
           </p>
 
-          <div class="mt-4 space-y-2.5 text-xs">
-            <div class="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5">
-              <span class="text-slate-600">SEP Belum Kirim</span>
-              <span class="font-bold tabular-nums text-slate-900">
-                {{ formatInteger(d01?.total_sep_belum_kirim ?? null) }}
-              </span>
+          <!-- Loading skeleton -->
+          <div v-if="watchlistLoading && !watchlist" class="mt-4 space-y-2.5">
+            <div v-for="n in 3" :key="n" class="h-16 animate-pulse rounded-lg bg-slate-100" />
+          </div>
+
+          <!-- Live Watchlist Items -->
+          <div v-else-if="sortedWatchlistItems.length > 0" class="mt-3.5 max-h-[300px] space-y-2.5 overflow-y-auto pr-1">
+            <div
+              v-for="item in sortedWatchlistItems"
+              :key="item.rule_code"
+              class="rounded-lg border p-3 text-xs transition-colors"
+              :class="
+                item.severity === 'CRITICAL'
+                  ? 'border-rose-200 bg-rose-50/60'
+                  : item.severity === 'WARNING'
+                    ? 'border-amber-200 bg-amber-50/60'
+                    : 'border-emerald-200 bg-emerald-50/40'
+              "
+            >
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="badge-pill text-[10px] font-bold" :class="watchlistBadgeClass(item.severity)">
+                      {{ item.severity }}
+                    </span>
+                    <span class="font-bold text-slate-900">{{ item.title }}</span>
+                  </div>
+                  <p class="mt-1 text-[11px] leading-snug text-slate-600">
+                    {{ item.description }}
+                  </p>
+                </div>
+              </div>
+
+              <div class="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2">
+                <div class="text-[11px] tabular-nums text-slate-700">
+                  Aktual:
+                  <strong class="text-slate-900">{{ formatWatchlistValue(item.metric_value, item.unit) }}</strong>
+                  <span class="mx-1 text-slate-400">vs</span>
+                  Ambang:
+                  <strong class="text-slate-700">{{ formatWatchlistValue(item.threshold_value, item.unit) }}</strong>
+                </div>
+
+                <button
+                  v-if="canNavigateToTab(item.action_tab)"
+                  type="button"
+                  class="no-print inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-clinical-700 transition-colors hover:border-clinical-400 hover:bg-clinical-50"
+                  @click="navigateToWatchlistTab(item.action_tab)"
+                >
+                  <span>Buka Tab</span>
+                  <ArrowRight class="h-3 w-3" />
+                </button>
+              </div>
             </div>
-            <div class="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5">
-              <span class="text-slate-600">SEP Pending Aktif</span>
-              <span class="font-bold tabular-nums text-amber-700">
-                {{ formatInteger(d01?.total_sep_pending ?? null) }}
-              </span>
-            </div>
-            <div class="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5">
-              <span class="text-slate-600">SEP Dispute</span>
-              <span class="font-bold tabular-nums text-rose-700">
-                {{ formatInteger(d01?.total_sep_dispute ?? null) }}
-              </span>
-            </div>
-            <div class="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5">
-              <span class="text-slate-600">Akurasi Koding Tim</span>
-              <span class="font-bold tabular-nums text-clinical-700">
-                {{ formatPercent(d01?.akurasi_koding_tim_pct ?? null) }}
-              </span>
-            </div>
+          </div>
+
+          <!-- Empty / Safe State -->
+          <div
+            v-else
+            class="mt-4 flex flex-col items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50/50 p-4 text-center text-xs text-emerald-800"
+          >
+            <CheckCircle2 class="h-5 w-5 text-emerald-600" />
+            <p class="mt-1.5 font-semibold">Tidak ada item Watchlist kritis atau peringatan aktif.</p>
+            <p class="mt-0.5 text-[11px] text-emerald-700">
+              SEP Belum Kirim: {{ formatInteger(d01?.total_sep_belum_kirim ?? 0) }} · Pending:
+              {{ formatInteger(d01?.total_sep_pending ?? 0) }} · Akurasi Tim:
+              {{ formatPercent(d01?.akurasi_koding_tim_pct ?? null) }}
+            </p>
           </div>
         </div>
 

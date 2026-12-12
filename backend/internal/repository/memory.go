@@ -42,29 +42,27 @@ type memClaim struct {
 	TglVerifikasiBPJS       *time.Time
 }
 
-type memCodingAudit struct {
-	Tahun   int
-	Bulan   int
-	SMFCode string
-	Sampel  int64
-	Benar   int64
-}
-
 // MemoryRepository provides a clean, thread-safe in-memory Repository fallback
 // for local development and automated testing when DATABASE_URL is not configured.
 type MemoryRepository struct {
-	mu            sync.RWMutex
-	users         map[int64]*UserRecord
-	usersByName   map[string]*UserRecord
-	refreshTokens map[string]*RefreshTokenRecord // keyed by token_hash
-	nextTokID     int64
-	settings      map[string]SystemSetting
-	claims        map[string]*memClaim
-	audits        []memCodingAudit
-	checkpoints   map[string]worker.Checkpoint
-	syncLogs      []worker.SyncLog
-	auditLogs     []middleware.AuditEntry
-	mvRefreshes   int
+	mu             sync.RWMutex
+	users          map[int64]*UserRecord
+	usersByName    map[string]*UserRecord
+	refreshTokens  map[string]*RefreshTokenRecord // keyed by token_hash
+	nextTokID      int64
+	settings       map[string]SystemSetting
+	publicHolidays []time.Time
+	claims         map[string]*memClaim
+	pendings       []ClaimPendingRecord
+	disputes       []ClaimDisputeRecord
+	dpjpQueries    []DPJPQueryRecord
+	codingAudits   []CodingAuditRecord
+	idrgParallels  []IDRGParallelRecord
+	nextOpID       int64
+	checkpoints    map[string]worker.Checkpoint
+	syncLogs       []worker.SyncLog
+	auditLogs      []middleware.AuditEntry
+	mvRefreshes    int
 }
 
 // NewMemoryRepository initializes an in-memory repository with default dev users,
@@ -75,6 +73,7 @@ func NewMemoryRepository() *MemoryRepository {
 		usersByName:   make(map[string]*UserRecord),
 		refreshTokens: make(map[string]*RefreshTokenRecord),
 		nextTokID:     1,
+		nextOpID:      1,
 		settings:      make(map[string]SystemSetting),
 		claims:        make(map[string]*memClaim),
 		checkpoints:   make(map[string]worker.Checkpoint),
@@ -99,6 +98,7 @@ func (r *MemoryRepository) seedDefaults() {
 		{ID: 6, Username: "koder_01", FullName: "Koder Casemix 01", PasswordHash: devHash, RoleCode: auth.RoleKoder, IsActive: true},
 		{ID: 7, Username: "keuangan", FullName: "Staf Keuangan RSAS", PasswordHash: devHash, RoleCode: auth.RoleKeuangan, IsActive: true},
 		{ID: 8, Username: "spi", FullName: "Satuan Pemeriksaan Internal", PasswordHash: devHash, RoleCode: auth.RoleSPI, IsActive: true},
+		{ID: 9, Username: "verifikator", FullName: "Verifikator Internal Casemix", PasswordHash: devHash, RoleCode: auth.RoleVerifikator, IsActive: true},
 	}
 	for i := range seedUsers {
 		u := seedUsers[i]
@@ -115,6 +115,10 @@ func (r *MemoryRepository) seedDefaults() {
 		{Key: "d04_yellow_max_days", Value: "60", ValueType: "INT", Category: "D04_AGING", Description: "Kuning: 31-60 hari kalender", UpdatedAt: now},
 		{Key: "d04_orange_max_days", Value: "120", ValueType: "INT", Category: "D04_AGING", Description: "Oranye: 61-120 hari kalender", UpdatedAt: now},
 		{Key: "d04_red_max_days", Value: "180", ValueType: "INT", Category: "D04_AGING", Description: "Merah: 121-180 hari kalender", UpdatedAt: now},
+		{Key: "sla_pending_admin_koding_bdays", Value: "3", ValueType: "INT", Category: "SLA", Description: "Tenggat internal pending Admin/Koding (3 hari kerja)", UpdatedAt: now},
+		{Key: "sla_pending_medis_bdays", Value: "5", ValueType: "INT", Category: "SLA", Description: "Tenggat internal pending Medis (5 hari kerja)", UpdatedAt: now},
+		{Key: "sla_dpjp_telaah_pending_bdays", Value: "2", ValueType: "INT", Category: "SLA", Description: "Sub-SLA telaah medis DPJP FRM-016 (2 hari kerja)", UpdatedAt: now},
+		{Key: "sla_dpjp_query_hours", Value: "48", ValueType: "INT", Category: "SLA", Description: "Batas respons query DPJP (48 jam) (D08)", UpdatedAt: now},
 		{Key: "enable_idrg", Value: "false", ValueType: "BOOL", Category: "FEATURE_FLAG", Description: "Override runtime feature flag iDRG", UpdatedAt: now},
 	}
 	for _, s := range defaultSettings {
@@ -156,10 +160,7 @@ func (r *MemoryRepository) seedDefaults() {
 		r.claims[c.NoSEP] = c
 	}
 
-	r.audits = []memCodingAudit{
-		{Tahun: y, Bulan: 1, SMFCode: "PENYAKIT_DALAM", Sampel: 20, Benar: 19},
-		{Tahun: y, Bulan: 1, SMFCode: "BEDAH", Sampel: 20, Benar: 19},
-	}
+	r.seedWave2Defaults(now)
 }
 
 func (r *MemoryRepository) GetUserByUsername(_ context.Context, username string) (*UserRecord, error) {
@@ -479,7 +480,7 @@ func (r *MemoryRepository) QueryD01Input(_ context.Context, filter DashboardFilt
 		}
 		in.TotalNilaiDisetujui += c.NilaiDisetujui
 	}
-	for _, a := range r.audits {
+	for _, a := range r.codingAudits {
 		if filter.Tahun > 0 && a.Tahun != filter.Tahun {
 			continue
 		}
@@ -489,8 +490,8 @@ func (r *MemoryRepository) QueryD01Input(_ context.Context, filter DashboardFilt
 		if filter.SMFCode != "" && a.SMFCode != filter.SMFCode {
 			continue
 		}
-		in.AuditSampel += a.Sampel
-		in.AuditBenar += a.Benar
+		in.AuditSampel += int64(a.Sampel)
+		in.AuditBenar += int64(a.Benar)
 	}
 	return in, nil
 }

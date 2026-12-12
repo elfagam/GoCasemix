@@ -24,19 +24,35 @@ type Narrative struct {
 
 // Targets holds configurable KPI thresholds loaded from system_settings.
 type Targets struct {
-	PendingRatioMaxPct   float64 // default 5.0
-	CodingAccuracyMinPct float64 // default 95.0
-	Resume24hMinPct      float64 // default 90.0
-	LongLOSThresholdDays int     // default 10
+	PendingRatioMaxPct       float64 // default 5.0
+	CodingAccuracyMinPct     float64 // default 95.0
+	Resume24hMinPct          float64 // default 90.0
+	LongLOSThresholdDays     int     // default 10
+	SLADPJPQueryHours        int     // default 48
+	SLAPendingAdminKodingDay int     // default 3 business days
+	SLAPendingMedisDay       int     // default 5 business days
+	SLADPJPTealahPendingDay  int     // default 2 business days
+	D04GreenMaxDays          int     // default 30
+	D04YellowMaxDays         int     // default 60
+	D04OrangeMaxDays         int     // default 120
+	D04RedMaxDays            int     // default 180
 }
 
 // DefaultTargets returns the locked RSAS KPI targets from erd_postgres.md Section 3.
 func DefaultTargets() Targets {
 	return Targets{
-		PendingRatioMaxPct:   5.0,
-		CodingAccuracyMinPct: 95.0,
-		Resume24hMinPct:      90.0,
-		LongLOSThresholdDays: 10,
+		PendingRatioMaxPct:       5.0,
+		CodingAccuracyMinPct:     95.0,
+		Resume24hMinPct:          90.0,
+		LongLOSThresholdDays:     10,
+		SLADPJPQueryHours:        48,
+		SLAPendingAdminKodingDay: 3,
+		SLAPendingMedisDay:       5,
+		SLADPJPTealahPendingDay:  2,
+		D04GreenMaxDays:          30,
+		D04YellowMaxDays:         60,
+		D04OrangeMaxDays:         120,
+		D04RedMaxDays:            180,
 	}
 }
 
@@ -75,6 +91,16 @@ func SafeDivAvg(num, den int64) *float64 {
 		return nil
 	}
 	v := RoundHalfUp2(float64(num) / float64(den))
+	return &v
+}
+
+// SafeDivFloat computes num / den rounded Half-Up to 2 decimals for non-monetary float sums (e.g. hours).
+// Returns nil when den == 0.
+func SafeDivFloat(num float64, den int64) *float64 {
+	if den == 0 {
+		return nil
+	}
+	v := RoundHalfUp2(num / float64(den))
 	return &v
 }
 

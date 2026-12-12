@@ -28,6 +28,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 
 	authH := NewAuthHandler(deps.Repo, deps.Tokens, deps.Config.EnableIDRG)
 	dashH := NewDashboardHandler(deps.Repo, deps.Config.EnableIDRG)
+	opH := NewOperationalHandler(deps.Repo, deps.Engine, deps.Config.EnableIDRG)
 	settingsH := NewSettingsHandler(deps.Repo, deps.Engine, deps.Config.EnableIDRG)
 	syncH := NewSyncHandler(deps.Repo, deps.Engine, deps.Config.EnableIDRG)
 
@@ -82,6 +83,68 @@ func NewRouter(deps RouterDeps) http.Handler {
 	)
 	mux.Handle("GET /api/v1/dashboard/documentation",
 		authMW(middleware.RequirePermission(auth.PermDashboardDocumentation)(smfMW(http.HandlerFunc(dashH.Documentation)))),
+	)
+
+	// Wave 2 Dashboard endpoints (Auth + RBAC + SMF Isolation)
+	mux.Handle("GET /api/v1/dashboard/pending-aging",
+		authMW(middleware.RequirePermission(auth.PermDashboardPendingAging)(smfMW(http.HandlerFunc(dashH.PendingAging)))),
+	)
+	mux.Handle("GET /api/v1/dashboard/coding-idrg",
+		authMW(middleware.RequirePermission(auth.PermDashboardCodingIDRG)(smfMW(http.HandlerFunc(dashH.CodingIDRG)))),
+	)
+	mux.Handle("GET /api/v1/dashboard/dpjp-queries",
+		authMW(middleware.RequirePermission(auth.PermDashboardDocumentation)(smfMW(http.HandlerFunc(dashH.DPJPQueries)))),
+	)
+	mux.Handle("GET /api/v1/dashboard/watchlist",
+		authMW(middleware.RequirePermission(auth.PermDashboardSummary)(smfMW(http.HandlerFunc(dashH.Watchlist)))),
+	)
+
+	// Wave 2 Operational CRUD endpoints (Auth + RBAC + SMF Isolation + CSRF + Audit Logs)
+	opWriteMW := middleware.RequireRoles(auth.RoleKepalaPenjaminan, auth.RoleVerifikator, auth.RoleKoder)
+	auditWriteMW := middleware.RequireRoles(auth.RoleKepalaPenjaminan, auth.RoleVerifikator)
+
+	mux.Handle("GET /api/v1/pendings",
+		authMW(middleware.RequirePermission(auth.PermDashboardPendingAging)(smfMW(http.HandlerFunc(opH.ListPendings)))),
+	)
+	mux.Handle("POST /api/v1/pendings",
+		authMW(opWriteMW(http.HandlerFunc(opH.CreatePending))),
+	)
+	mux.Handle("PATCH /api/v1/pendings/{id}",
+		authMW(opWriteMW(http.HandlerFunc(opH.PatchPending))),
+	)
+
+	mux.Handle("GET /api/v1/disputes",
+		authMW(middleware.RequirePermission(auth.PermDashboardPendingAging)(smfMW(http.HandlerFunc(opH.ListDisputes)))),
+	)
+	mux.Handle("POST /api/v1/disputes",
+		authMW(opWriteMW(http.HandlerFunc(opH.CreateDispute))),
+	)
+	mux.Handle("PATCH /api/v1/disputes/{id}",
+		authMW(opWriteMW(http.HandlerFunc(opH.PatchDispute))),
+	)
+
+	mux.Handle("GET /api/v1/dpjp-queries",
+		authMW(middleware.RequirePermission(auth.PermDashboardDocumentation)(smfMW(http.HandlerFunc(opH.ListDPJPQueries)))),
+	)
+	mux.Handle("POST /api/v1/dpjp-queries",
+		authMW(opWriteMW(http.HandlerFunc(opH.CreateDPJPQuery))),
+	)
+	mux.Handle("PATCH /api/v1/dpjp-queries/{id}",
+		authMW(opWriteMW(http.HandlerFunc(opH.PatchDPJPQuery))),
+	)
+
+	mux.Handle("GET /api/v1/coding-audits",
+		authMW(middleware.RequirePermission(auth.PermDashboardCodingIDRG)(smfMW(http.HandlerFunc(opH.ListCodingAudits)))),
+	)
+	mux.Handle("POST /api/v1/coding-audits",
+		authMW(auditWriteMW(http.HandlerFunc(opH.CreateCodingAudit))),
+	)
+
+	mux.Handle("GET /api/v1/idrg-parallel",
+		authMW(middleware.RequirePermission(auth.PermDashboardCodingIDRG)(smfMW(http.HandlerFunc(opH.ListIDRGParallel)))),
+	)
+	mux.Handle("POST /api/v1/idrg-parallel",
+		authMW(opWriteMW(http.HandlerFunc(opH.CreateIDRGParallel))),
 	)
 
 	// Settings endpoints (Read: authenticated; Write: ADMIN_IT)

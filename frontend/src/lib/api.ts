@@ -5,6 +5,7 @@ import type {
   ApiSuccessEnvelope,
   AuthSessionResponse,
   BackendAuthUser,
+  BackendCodingIdrgPayload,
   BackendCostAnalysisPayload,
   BackendD01Result,
   BackendD02MonthSeries,
@@ -12,8 +13,19 @@ import type {
   BackendD11Result,
   BackendD12Result,
   BackendDocumentationPayload,
+  BackendDpjpQueriesPayload,
+  BackendPendingAgingPayload,
   BackendSummaryPayload,
+  ClaimDispute,
+  ClaimPending,
+  CodingAudit,
+  CodingIdrgBundle,
   CostAnalysisBundle,
+  CreateCodingAuditPayload,
+  CreateDisputePayload,
+  CreateDPJPQueryPayload,
+  CreateIDRGParallelPayload,
+  CreatePendingPayload,
   D01SummaryData,
   D02MonthlyPoint,
   D09CostGapData,
@@ -21,12 +33,20 @@ import type {
   D12DocumentationData,
   DashboardFilter,
   DashboardSummaryBundle,
+  DPJPQuery,
+  DpjpQueriesBundle,
   HealthResponse,
+  IDRGParallelCase,
   LoginRequest,
   MasterListItem,
+  PendingAgingBundle,
   SystemSettingItem,
   SystemSettingsMap,
+  UpdateDisputePayload,
+  UpdateDPJPQueryPayload,
+  UpdatePendingPayload,
   UserProfile,
+  WatchlistData,
 } from '@/types/casemix'
 
 export const API_BASE_URL = '/api/v1'
@@ -584,4 +604,238 @@ export async function fetchDocumentation(filters: DashboardFilter): Promise<D12D
   })
   const { data, meta } = unwrapEnvelope(res)
   return mapD12(data.d12, data.narrative, meta)
+}
+
+// ---------------------------------------------------------------------------
+// Wave 2 Analytics APIs (D03-D08 & Watchlist) — Exact 1:1 Backend Contract
+// ---------------------------------------------------------------------------
+
+function unwrapList<T>(payload: unknown): T[] {
+  const { data } = unwrapEnvelope<unknown>(payload as ApiSuccessEnvelope<unknown>)
+  if (Array.isArray(data)) return data as T[]
+  if (data && typeof data === 'object' && 'items' in data && Array.isArray((data as { items: unknown }).items)) {
+    return (data as { items: T[] }).items
+  }
+  return []
+}
+
+export async function fetchPendingAging(filters: DashboardFilter): Promise<PendingAgingBundle> {
+  const res = await apiGet<
+    BackendPendingAgingPayload | ApiSuccessEnvelope<BackendPendingAgingPayload>
+  >('/dashboard/pending-aging', buildFilterQuery(filters))
+  const { data, meta } = unwrapEnvelope(res)
+  return {
+    d03: {
+      total_pending_count: data.d03?.total_pending_count ?? 0,
+      total_pending_nominal: data.d03?.total_pending_nominal ?? 0,
+      overdue_pending_count: data.d03?.overdue_pending_count ?? 0,
+      open_pending_count: data.d03?.open_pending_count ?? 0,
+      by_category: Array.isArray(data.d03?.by_category) ? data.d03.by_category : [],
+      top_causes: Array.isArray(data.d03?.top_causes) ? data.d03.top_causes : [],
+      total_dispute_count: data.d03?.total_dispute_count ?? 0,
+      open_dispute_over_60d_count: data.d03?.open_dispute_over_60d_count ?? 0,
+    },
+    d04: {
+      total_unsent_count: data.d04?.total_unsent_count ?? 0,
+      total_unsent_nominal: data.d04?.total_unsent_nominal ?? 0,
+      over_60d_count: data.d04?.over_60d_count ?? 0,
+      over_60d_nominal: data.d04?.over_60d_nominal ?? 0,
+      buckets: Array.isArray(data.d04?.buckets) ? data.d04.buckets : [],
+      by_smf: Array.isArray(data.d04?.by_smf) ? data.d04.by_smf : [],
+    },
+    narrative: data.narrative ?? null,
+    meta,
+  }
+}
+
+export async function fetchCodingIdrg(filters: DashboardFilter): Promise<CodingIdrgBundle> {
+  const res = await apiGet<
+    BackendCodingIdrgPayload | ApiSuccessEnvelope<BackendCodingIdrgPayload>
+  >('/dashboard/coding-idrg', buildFilterQuery(filters))
+  const { data, meta } = unwrapEnvelope(res)
+  const enableIdrg = Boolean(data.enable_idrg ?? meta?.enable_idrg ?? false)
+  return {
+    enable_idrg: enableIdrg,
+    d05: {
+      target_min_pct: data.d05?.target_min_pct ?? 95,
+      total_sampel: data.d05?.total_sampel ?? 0,
+      total_benar: data.d05?.total_benar ?? 0,
+      salah_berdampak_tarif: data.d05?.salah_berdampak_tarif ?? 0,
+      akurasi_koding_tim_pct: data.d05?.akurasi_koding_tim_pct ?? null,
+      status: data.d05?.status ?? 'NO_DATA',
+      by_koder: Array.isArray(data.d05?.by_koder) ? data.d05.by_koder : [],
+    },
+    d06: {
+      enable_idrg: Boolean(data.d06?.enable_idrg ?? enableIdrg),
+      paralel_count: data.d06?.paralel_count ?? 0,
+      total_sep: data.d06?.total_sep ?? 0,
+      sum_tarif_inacbg_paralel: data.d06?.sum_tarif_inacbg_paralel ?? 0,
+      sum_tarif_idrg_simulasi: data.d06?.sum_tarif_idrg_simulasi ?? 0,
+      selisih_tarif_idrg: data.d06?.selisih_tarif_idrg ?? null,
+      dampak_persentase_pct: data.d06?.dampak_persentase_pct ?? null,
+      by_smf: Array.isArray(data.d06?.by_smf)
+        ? data.d06.by_smf.map((row) => ({
+            ...row,
+            selisih_tarif_idrg: row.selisih_tarif_idrg ?? null,
+            dampak_persentase_pct: row.dampak_persentase_pct ?? null,
+          }))
+        : [],
+    },
+    d07: {
+      enable_idrg: Boolean(data.d07?.enable_idrg ?? enableIdrg),
+      total_paralel: data.d07?.total_paralel ?? 0,
+      severity_drop_count: data.d07?.severity_drop_count ?? 0,
+      severity_drop_pct: data.d07?.severity_drop_pct ?? null,
+      matrix: Array.isArray(data.d07?.matrix) ? data.d07.matrix : [],
+    },
+    narrative: data.narrative ?? null,
+    meta,
+  }
+}
+
+export async function fetchDpjpQueriesDashboard(
+  filters: DashboardFilter,
+): Promise<DpjpQueriesBundle> {
+  const res = await apiGet<
+    BackendDpjpQueriesPayload | ApiSuccessEnvelope<BackendDpjpQueriesPayload>
+  >('/dashboard/dpjp-queries', {
+    tahun: filters.tahun,
+    bulan: filters.bulan ?? undefined,
+    smf_code: filters.smf_code || undefined,
+  })
+  const { data, meta } = unwrapEnvelope(res)
+  return {
+    d08: {
+      sla_hours: data.d08?.sla_hours ?? 48,
+      total_query: data.d08?.total_query ?? 0,
+      terjawab_count: data.d08?.terjawab_count ?? 0,
+      tepat_waktu_sla_count: data.d08?.tepat_waktu_sla_count ?? 0,
+      kepatuhan_sla_pct: data.d08?.kepatuhan_sla_pct ?? null,
+      rata_durasi_jam: data.d08?.rata_durasi_jam ?? null,
+      terbuka_lewat_48j_count: data.d08?.terbuka_lewat_48j_count ?? 0,
+      kode_berubah_count: data.d08?.kode_berubah_count ?? 0,
+      by_dpjp: Array.isArray(data.d08?.by_dpjp) ? data.d08.by_dpjp : [],
+    },
+    narrative: data.narrative ?? null,
+    meta,
+  }
+}
+
+export async function fetchWatchlist(filters?: DashboardFilter): Promise<WatchlistData> {
+  const res = await apiGet<WatchlistData | ApiSuccessEnvelope<WatchlistData>>(
+    '/dashboard/watchlist',
+    filters ? buildFilterQuery(filters) : undefined,
+  )
+  const { data, meta } = unwrapEnvelope(res)
+  return {
+    total_critical: data?.total_critical ?? 0,
+    total_warning: data?.total_warning ?? 0,
+    items: Array.isArray(data?.items) ? data.items : [],
+    meta,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Wave 2 Operational CRUD APIs (Zero PII; CSRF auto-attached on POST/PATCH)
+// ---------------------------------------------------------------------------
+
+export async function listPendings(
+  query?: Record<string, string | number | boolean | null | undefined>,
+): Promise<ClaimPending[]> {
+  const res = await apiGet<unknown>('/pendings', query)
+  return unwrapList<ClaimPending>(res)
+}
+
+export async function createPending(payload: CreatePendingPayload): Promise<ClaimPending> {
+  const res = await apiPost<ClaimPending | ApiSuccessEnvelope<ClaimPending>>('/pendings', payload)
+  return unwrapEnvelope(res).data
+}
+
+export async function updatePending(
+  id: number,
+  payload: UpdatePendingPayload,
+): Promise<ClaimPending> {
+  const res = await apiPatch<ClaimPending | ApiSuccessEnvelope<ClaimPending>>(
+    `/pendings/${id}`,
+    payload,
+  )
+  return unwrapEnvelope(res).data
+}
+
+export async function listDisputes(
+  query?: Record<string, string | number | boolean | null | undefined>,
+): Promise<ClaimDispute[]> {
+  const res = await apiGet<unknown>('/disputes', query)
+  return unwrapList<ClaimDispute>(res)
+}
+
+export async function createDispute(payload: CreateDisputePayload): Promise<ClaimDispute> {
+  const res = await apiPost<ClaimDispute | ApiSuccessEnvelope<ClaimDispute>>('/disputes', payload)
+  return unwrapEnvelope(res).data
+}
+
+export async function updateDispute(
+  id: number,
+  payload: UpdateDisputePayload,
+): Promise<ClaimDispute> {
+  const res = await apiPatch<ClaimDispute | ApiSuccessEnvelope<ClaimDispute>>(
+    `/disputes/${id}`,
+    payload,
+  )
+  return unwrapEnvelope(res).data
+}
+
+export async function listDpjpQueries(
+  query?: Record<string, string | number | boolean | null | undefined>,
+): Promise<DPJPQuery[]> {
+  const res = await apiGet<unknown>('/dpjp-queries', query)
+  return unwrapList<DPJPQuery>(res)
+}
+
+export async function createDpjpQuery(payload: CreateDPJPQueryPayload): Promise<DPJPQuery> {
+  const res = await apiPost<DPJPQuery | ApiSuccessEnvelope<DPJPQuery>>('/dpjp-queries', payload)
+  return unwrapEnvelope(res).data
+}
+
+export async function updateDpjpQuery(
+  id: number,
+  payload: UpdateDPJPQueryPayload,
+): Promise<DPJPQuery> {
+  const res = await apiPatch<DPJPQuery | ApiSuccessEnvelope<DPJPQuery>>(
+    `/dpjp-queries/${id}`,
+    payload,
+  )
+  return unwrapEnvelope(res).data
+}
+
+export async function listCodingAudits(
+  query?: Record<string, string | number | boolean | null | undefined>,
+): Promise<CodingAudit[]> {
+  const res = await apiGet<unknown>('/coding-audits', query)
+  return unwrapList<CodingAudit>(res)
+}
+
+export async function createCodingAudit(payload: CreateCodingAuditPayload): Promise<CodingAudit> {
+  const res = await apiPost<CodingAudit | ApiSuccessEnvelope<CodingAudit>>(
+    '/coding-audits',
+    payload,
+  )
+  return unwrapEnvelope(res).data
+}
+
+export async function listIdrgParallel(
+  query?: Record<string, string | number | boolean | null | undefined>,
+): Promise<IDRGParallelCase[]> {
+  const res = await apiGet<unknown>('/idrg-parallel', query)
+  return unwrapList<IDRGParallelCase>(res)
+}
+
+export async function createIdrgParallel(
+  payload: CreateIDRGParallelPayload,
+): Promise<IDRGParallelCase> {
+  const res = await apiPost<IDRGParallelCase | ApiSuccessEnvelope<IDRGParallelCase>>(
+    '/idrg-parallel',
+    payload,
+  )
+  return unwrapEnvelope(res).data
 }
