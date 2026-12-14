@@ -229,6 +229,18 @@ const peringatanDiniStatus = computed<KpiTargetStatus>(() => {
   return val === 0 ? 'ON_TARGET' : 'BELOW_TARGET'
 })
 
+const hasManualOvertime = computed<boolean>(() => (d14.value?.total_jam_lembur ?? 0) > 0)
+
+const peakCoderWorkload = computed(() => {
+  const rows = d14.value?.by_koder ?? []
+  if (rows.length === 0) return null
+  return (
+    [...rows].sort(
+      (a, b) => (b.rata_total_berkas_per_hari ?? 0) - (a.rata_total_berkas_per_hari ?? 0),
+    )[0] ?? null
+  )
+})
+
 const effectiveNarrative = computed<NarrativePayload | null>(() => {
   if (apiNarrative.value) return apiNarrative.value
   if (!d13.value && !d14.value) return null
@@ -246,22 +258,23 @@ const effectiveNarrative = computed<NarrativePayload | null>(() => {
   }
 
   if (d14.value) {
-    const busiest = [...d14.value.by_koder].sort(
-      (a, b) => (b.rata_total_berkas_per_hari ?? 0) - (a.rata_total_berkas_per_hari ?? 0),
-    )[0]
+    const busiest = peakCoderWorkload.value
+    const overtimePart = hasManualOvertime.value
+      ? `, dan ${formatDecimal(d14.value.total_jam_lembur, 'jam')} lembur (input SDM)`
+      : ''
     bullets.push(
-      `Produktivitas tim (${formatInteger(d14.value.total_koder)} koder): rata-rata ${formatDecimal(d14.value.rata_berkas_per_hari_tim, 'berkas/hari')}, total ${formatInteger(d14.value.total_pending_dijawab)} pending dijawab, dan ${formatDecimal(d14.value.total_jam_lembur, 'jam')} lembur.`,
+      `Produktivitas tim (${formatInteger(d14.value.total_koder)} koder): rata-rata ${formatDecimal(d14.value.rata_berkas_per_hari_tim, 'berkas/hari')} dari data riil E-Klaim, total ${formatInteger(d14.value.total_pending_dijawab)} pending dijawab${overtimePart}.`,
     )
     if (busiest) {
       const jenjangDesc = isAutoEklaimJenjang(busiest.jenjang)
         ? 'sinkron otomatis E-Klaim'
         : `jenjang ${formatJenjangLabel(busiest.jenjang)}`
       const overtimeSuffix =
-        busiest.jam_lembur > 0
-          ? ` dengan ${formatDecimal(busiest.jam_lembur, 'jam')} lembur`
+        hasManualOvertime.value && busiest.jam_lembur > 0
+          ? ` dengan ${formatDecimal(busiest.jam_lembur, 'jam')} lembur SDM`
           : ''
       bullets.push(
-        `Beban tertinggi tercatat pada ${busiest.kode_koder} (${jenjangDesc}): ${formatDecimal(busiest.rata_total_berkas_per_hari, 'berkas/hari')}${overtimeSuffix}.`,
+        `Puncak beban harian tercatat pada ${busiest.kode_koder} (${jenjangDesc}): ${formatDecimal(busiest.rata_total_berkas_per_hari, 'berkas/hari')}${overtimeSuffix}.`,
       )
     }
   }
@@ -366,15 +379,21 @@ const d14ChartOption = computed<EChartsCoreOption | null>(() => {
         const jenjangHtml = isAutoEklaimJenjang(row.jenjang)
           ? `<span style="font-weight:600;color:#0f766e">(${safeJenjang} · Otomatis)</span>`
           : `<span style="font-weight:500;color:#475569">(${safeJenjang})</span>`
-        return [
+        const lines = [
           `<div style="font-weight:700;margin-bottom:4px">${safeKode} ${jenjangHtml}</div>`,
           `<div>Hari Kerja: <strong>${formatInteger(row.hari_kerja)} hari</strong></div>`,
           `<div>Berkas RI: <strong>${formatInteger(row.berkas_ri)}</strong> (${formatDecimal(row.rata_berkas_ri_per_hari, '/hr')})</div>`,
           `<div>Berkas RJ: <strong>${formatInteger(row.berkas_rj)}</strong> (${formatDecimal(row.rata_berkas_rj_per_hari, '/hr')})</div>`,
-          `<div>Total Berkas: <strong>${formatInteger(row.total_berkas)}</strong> (${formatDecimal(row.rata_total_berkas_per_hari, '/hr')})</div>`,
+          `<div>Total Berkas: <strong>${formatInteger(row.total_berkas)}</strong></div>`,
+          `<div>Rata-rata / Hari: <strong style="color:#d97706">${formatDecimal(row.rata_total_berkas_per_hari, 'berkas/hari')}</strong></div>`,
           `<div>Pending Dijawab: <strong>${formatInteger(row.pending_dijawab)}</strong></div>`,
-          `<div>Jam Lembur: <strong style="color:#d97706">${formatDecimal(row.jam_lembur, 'jam')}</strong></div>`,
-        ].join('')
+        ]
+        if (row.jam_lembur > 0) {
+          lines.push(
+            `<div>Jam Lembur (SDM): <strong style="color:#b45309">${formatDecimal(row.jam_lembur, 'jam')}</strong></div>`,
+          )
+        }
+        return lines.join('')
       },
     },
     legend: {
@@ -398,7 +417,7 @@ const d14ChartOption = computed<EChartsCoreOption | null>(() => {
       },
       {
         type: 'value',
-        name: 'Lembur (Jam)',
+        name: 'Berkas / Hari',
         nameTextStyle: { color: '#64748b', fontSize: 11 },
         splitLine: { show: false },
         axisLabel: { color: '#64748b', fontSize: 11 },
@@ -424,14 +443,14 @@ const d14ChartOption = computed<EChartsCoreOption | null>(() => {
         data: rows.map((r) => r.berkas_rj),
       },
       {
-        name: 'Jam Lembur',
+        name: 'Rata-rata / Hari',
         type: 'line',
         yAxisIndex: 1,
         smooth: true,
         symbolSize: 7,
         lineStyle: { width: 2.5, color: '#f59e0b' },
         itemStyle: { color: '#f59e0b' },
-        data: rows.map((r) => r.jam_lembur),
+        data: rows.map((r) => r.rata_total_berkas_per_hari),
       },
     ],
   }
@@ -680,7 +699,7 @@ async function submitWorkloadForm(): Promise<void> {
     <NarrativeCard
       :narrative="effectiveNarrative"
       title="Jawaban Singkat — Audit Temuan (D13) &amp; Produktivitas Koder (D14)"
-      subtitle="Ringkasan temuan audit terbuka/lewat tenggat, dampak finansial, serta beban kerja &amp; lembur koder"
+      subtitle="Ringkasan temuan audit terbuka/lewat tenggat, dampak finansial, serta produktivitas &amp; beban kerja harian koder"
       :loading="loading"
     />
 
@@ -933,24 +952,33 @@ async function submitWorkloadForm(): Promise<void> {
         />
         <KpiCard
           code="D14"
-          label="Total Jam Lembur"
-          :value="d14?.total_jam_lembur ?? null"
+          label="Puncak Beban Harian"
+          :value="peakCoderWorkload?.rata_total_berkas_per_hari ?? null"
           format="decimal"
-          unit-suffix="jam"
-          target-label="Indikator beban berlebih tim"
+          unit-suffix="berkas/hr"
+          :target-label="
+            peakCoderWorkload
+              ? `Koder: ${peakCoderWorkload.kode_koder} (${formatInteger(peakCoderWorkload.total_berkas)} berkas)`
+              : 'Koder dengan beban harian tertinggi'
+          "
+          :delta-text="
+            hasManualOvertime && d14
+              ? `Lembur SDM: ${formatDecimal(d14.total_jam_lembur, 'jam')}`
+              : null
+          "
           :loading="loading"
         />
       </div>
 
-      <!-- D14 Chart: Produktivitas per Koder (RI/RJ + Jam Lembur) -->
+      <!-- D14 Chart: Produktivitas per Koder (RI/RJ + Rata-rata Berkas/Hari) -->
       <div class="card-surface print-avoid-break p-5">
         <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 class="text-sm font-bold text-slate-900">
-              Produktivitas Berkas RI / RJ &amp; Jam Lembur per Koder
+              Produktivitas Berkas RI / RJ &amp; Rata-rata Harian per Koder
             </h3>
             <p class="text-xs text-slate-500">
-              Batang bertumpuk jumlah berkas RI + RJ dibanding garis total jam lembur per koder.
+              Bar RI &amp; RJ dengan garis Rata-rata Berkas/Hari (data riil E-Klaim).
             </p>
           </div>
           <span class="badge-pill bg-clinical-50 text-clinical-700">Dual-Axis ECharts</span>
@@ -961,7 +989,7 @@ async function submitWorkloadForm(): Promise<void> {
           :loading="loading"
           height="300px"
           empty-text="Belum ada data beban kerja koder D14 untuk filter yang dipilih."
-          aria-label="Grafik D14 Produktivitas Berkas RI RJ dan Jam Lembur per Koder"
+          aria-label="Grafik D14 Produktivitas Berkas RI RJ dan Rata-rata Berkas per Hari per Koder"
         />
       </div>
 
@@ -989,12 +1017,12 @@ async function submitWorkloadForm(): Promise<void> {
                 <th class="px-4 py-3 text-right">Total Berkas</th>
                 <th class="px-4 py-3 text-right">Rata / Hari</th>
                 <th class="px-4 py-3 text-right">Pending Dijawab</th>
-                <th class="px-4 py-3 text-right">Jam Lembur</th>
+                <th v-if="hasManualOvertime" class="px-4 py-3 text-right">Jam Lembur</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-100 bg-white text-slate-700">
               <tr v-if="!d14 || d14.by_koder.length === 0">
-                <td colspan="9" class="px-4 py-6 text-center text-slate-500">
+                <td :colspan="hasManualOvertime ? 9 : 8" class="px-4 py-6 text-center text-slate-500">
                   Belum ada catatan produktivitas koder untuk filter yang dipilih.
                 </td>
               </tr>
@@ -1041,10 +1069,17 @@ async function submitWorkloadForm(): Promise<void> {
                   {{ formatInteger(row.pending_dijawab) }}
                 </td>
                 <td
+                  v-if="hasManualOvertime"
                   class="px-4 py-2.5 text-right font-semibold tabular-nums"
-                  :class="row.jam_lembur > 10 ? 'text-amber-700' : 'text-slate-700'"
+                  :class="
+                    row.jam_lembur > 10
+                      ? 'text-amber-700'
+                      : row.jam_lembur > 0
+                        ? 'text-slate-700'
+                        : 'text-slate-400'
+                  "
                 >
-                  {{ formatDecimal(row.jam_lembur, 'jam') }}
+                  {{ row.jam_lembur > 0 ? formatDecimal(row.jam_lembur, 'jam') : '—' }}
                 </td>
               </tr>
             </tbody>
@@ -1319,7 +1354,7 @@ async function submitWorkloadForm(): Promise<void> {
               Input Beban Kerja &amp; Produktivitas Koder (D14)
             </h3>
             <p class="text-xs text-slate-500">
-              Catat berkas RI/RJ bulanan, hari kerja efektif, pending dijawab, dan jam lembur.
+              Catat berkas RI/RJ bulanan, hari kerja efektif, pending dijawab, serta jam lembur (opsional).
             </p>
           </div>
           <button
@@ -1431,15 +1466,17 @@ async function submitWorkloadForm(): Promise<void> {
               />
             </label>
             <label class="block sm:col-span-2">
-              <span class="font-semibold text-slate-700">Jam Lembur (Desimal)</span>
+              <span class="font-semibold text-slate-700">Jam Lembur (Opsional — Input SDM)</span>
               <input
                 v-model.number="workloadForm.jam_lembur"
                 type="number"
                 min="0"
                 step="0.25"
-                required
                 class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs tabular-nums"
               />
+              <span class="mt-1 block text-[11px] text-slate-400">
+                Hanya ditampilkan di tabel jika diisi (&gt; 0).
+              </span>
             </label>
           </div>
 
