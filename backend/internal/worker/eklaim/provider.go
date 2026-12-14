@@ -2,8 +2,12 @@ package eklaim
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// ErrClaimNotFound is returned when E-Klaim responds with metadata.code=400 and error_no=E2004.
+var ErrClaimNotFound = errors.New("eklaim claim not found")
 
 // EKlaimGroupingResult represents INA-CBG (and optional iDRG) grouping data from E-Klaim.
 // Monetary values are int64 (whole IDR). iDRG fields are nullable when ENABLE_IDRG=false.

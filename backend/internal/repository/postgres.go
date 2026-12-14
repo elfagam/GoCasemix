@@ -41,16 +41,16 @@ func NewPostgresRepository(pool *db.Pool) *PostgresRepository {
 
 const userSelectColumns = `
 	id, username, full_name, employee_code, password_hash, role_code,
-	smf_code, kode_koder, is_active, frm024_ref,
-	last_login_at, last_access_review_at, created_at, updated_at
+	smf_code, kode_koder, is_active, frm024_ref, kode_dokter_khanza,
+	last_login_at, last_access_review_at, created_at, updated_at, whatsapp_number, whatsapp_verified_at
 `
 
 func scanUserRow(row pgx.Row) (*UserRecord, error) {
 	var u UserRecord
 	err := row.Scan(
 		&u.ID, &u.Username, &u.FullName, &u.EmployeeCode, &u.PasswordHash, &u.RoleCode,
-		&u.SMFCode, &u.KodeKoder, &u.IsActive, &u.FRM024Ref,
-		&u.LastLoginAt, &u.LastAccessReviewAt, &u.CreatedAt, &u.UpdatedAt,
+		&u.SMFCode, &u.KodeKoder, &u.IsActive, &u.FRM024Ref, &u.KodeDokterKhanza,
+		&u.LastLoginAt, &u.LastAccessReviewAt, &u.CreatedAt, &u.UpdatedAt, &u.WhatsAppNumber, &u.WhatsAppVerifiedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -118,8 +118,8 @@ func (r *PostgresRepository) ListUsers(ctx context.Context, filter UserFilter) (
 		var u UserRecord
 		if err := rows.Scan(
 			&u.ID, &u.Username, &u.FullName, &u.EmployeeCode, &u.PasswordHash, &u.RoleCode,
-			&u.SMFCode, &u.KodeKoder, &u.IsActive, &u.FRM024Ref,
-			&u.LastLoginAt, &u.LastAccessReviewAt, &u.CreatedAt, &u.UpdatedAt,
+			&u.SMFCode, &u.KodeKoder, &u.IsActive, &u.FRM024Ref, &u.KodeDokterKhanza,
+			&u.LastLoginAt, &u.LastAccessReviewAt, &u.CreatedAt, &u.UpdatedAt, &u.WhatsAppNumber, &u.WhatsAppVerifiedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -132,13 +132,13 @@ func (r *PostgresRepository) CreateUser(ctx context.Context, input CreateUserInp
 	const q = `
 		INSERT INTO users (
 			username, full_name, employee_code, password_hash, role_code,
-			smf_code, kode_koder, is_active, frm024_ref
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			smf_code, kode_koder, is_active, frm024_ref, kode_dokter_khanza, whatsapp_number, whatsapp_verified_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		RETURNING` + userSelectColumns
 
 	u, err := scanUserRow(r.pool.QueryRow(ctx, q,
 		input.Username, input.FullName, input.EmployeeCode, input.PasswordHash, input.RoleCode,
-		input.SMFCode, input.KodeKoder, input.IsActive, input.FRM024Ref,
+		input.SMFCode, input.KodeKoder, input.IsActive, input.FRM024Ref, input.KodeDokterKhanza, input.WhatsAppNumber, input.WhatsAppVerifiedAt,
 	))
 	if err != nil {
 		if isPgUniqueViolation(err) {
@@ -160,14 +160,20 @@ func (r *PostgresRepository) UpdateUser(ctx context.Context, id int64, input Upd
 			is_active = $6,
 			frm024_ref = $7,
 			last_access_review_at = $8,
+			kode_dokter_khanza = $9,
+			whatsapp_number = $10, whatsapp_verified_at = $11,
 			updated_at = NOW()
-		WHERE id = $9
+		WHERE id = $12
 		RETURNING` + userSelectColumns
 
-	return scanUserRow(r.pool.QueryRow(ctx, q,
+	user, err := scanUserRow(r.pool.QueryRow(ctx, q,
 		input.FullName, input.EmployeeCode, input.RoleCode, input.SMFCode,
-		input.KodeKoder, input.IsActive, input.FRM024Ref, input.LastAccessReviewAt, id,
+		input.KodeKoder, input.IsActive, input.FRM024Ref, input.LastAccessReviewAt, input.KodeDokterKhanza, input.WhatsAppNumber, input.WhatsAppVerifiedAt, id,
 	))
+	if isPgUniqueViolation(err) {
+		return nil, ErrConflict
+	}
+	return user, err
 }
 
 func (r *PostgresRepository) UpdateUserPassword(ctx context.Context, id int64, newHash string) error {
@@ -286,14 +292,27 @@ const upsertClaimFromSIMRSQuery = `
 		INSERT INTO claims (
 			no_sep, tgl_pulang, jenis_rawat, smf_code, kelas_rawat, kode_dpjp,
 			biaya_riil_rs, los_hari, is_resume_24_jam, resume_signed_at,
-			is_readmisi_30_hari, hari_sejak_pulang_terakhir, simrs_updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+			is_readmisi_30_hari, hari_sejak_pulang_terakhir, simrs_updated_at,
+			kode_dpjp_bpjs, kode_dokter_khanza, sumber_kode_dpjp
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULLIF($14,''),NULLIF($15,''),NULLIF($16,''))
 		ON CONFLICT (no_sep) DO UPDATE SET
 			tgl_pulang = EXCLUDED.tgl_pulang,
 			jenis_rawat = EXCLUDED.jenis_rawat,
 			smf_code = EXCLUDED.smf_code,
 			kelas_rawat = EXCLUDED.kelas_rawat,
 			kode_dpjp = EXCLUDED.kode_dpjp,
+			kode_dpjp_bpjs = CASE
+				WHEN EXCLUDED.sumber_kode_dpjp IS NULL AND claims.kode_dpjp = EXCLUDED.kode_dpjp THEN claims.kode_dpjp_bpjs
+				ELSE EXCLUDED.kode_dpjp_bpjs
+			END,
+			kode_dokter_khanza = CASE
+				WHEN EXCLUDED.sumber_kode_dpjp IS NULL AND claims.kode_dpjp = EXCLUDED.kode_dpjp THEN claims.kode_dokter_khanza
+				ELSE EXCLUDED.kode_dokter_khanza
+			END,
+			sumber_kode_dpjp = CASE
+				WHEN EXCLUDED.sumber_kode_dpjp IS NULL AND claims.kode_dpjp = EXCLUDED.kode_dpjp THEN claims.sumber_kode_dpjp
+				ELSE EXCLUDED.sumber_kode_dpjp
+			END,
 			biaya_riil_rs = EXCLUDED.biaya_riil_rs,
 			los_hari = EXCLUDED.los_hari,
 			is_resume_24_jam = EXCLUDED.is_resume_24_jam,
@@ -309,6 +328,7 @@ func simrsClaimArgs(ep simrs.SIMRSEpisode) []any {
 		ep.NoSEP, ep.TglPulang, ep.JenisRawat, ep.SMFCode, ep.KelasRawat, ep.KodeDPJP,
 		ep.BiayaRiilRS, ep.LOSHari, ep.IsResume24Jam, ep.ResumeSignedAt,
 		ep.IsReadmisi30Hari, ep.HariSejakPulangTerakhir, ep.SIMRSUpdatedAt,
+		ep.KodeDPJPBPJS, ep.KodeDokterKhanza, ep.SumberKodeDPJP,
 	}
 }
 
@@ -318,15 +338,27 @@ func (r *PostgresRepository) UpsertClaimFromSIMRS(ctx context.Context, ep simrs.
 	return err
 }
 
+func truncateRunes(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max])
+}
+
 func (r *PostgresRepository) ListPendingEKlaimSEPs(ctx context.Context, limit int) ([]string, error) {
 	if limit <= 0 {
-		limit = 200
+		limit = 500
 	}
 	const q = `
 		SELECT no_sep
 		FROM claims
 		WHERE eklaim_synced_at IS NULL OR simrs_updated_at > eklaim_synced_at
-		ORDER BY simrs_updated_at ASC NULLS FIRST
+		ORDER BY tgl_pulang DESC NULLS LAST, simrs_updated_at DESC NULLS LAST
 		LIMIT $1
 	`
 	rows, err := r.pool.Query(ctx, q, limit)
@@ -346,26 +378,42 @@ func (r *PostgresRepository) ListPendingEKlaimSEPs(ctx context.Context, limit in
 	return seps, rows.Err()
 }
 
-// Worker B: Update strictly E-Klaim/iDRG columns and safely promote BELUM_KIRIM -> TERKIRIM.
+// Worker B: Update strictly E-Klaim/iDRG columns non-destructively and safely promote BELUM_KIRIM -> TERKIRIM.
 func (r *PostgresRepository) UpdateClaimFromEKlaim(ctx context.Context, res eklaim.EKlaimGroupingResult, enableIDRG bool) error {
 	var idrgCode, sevIDRG *string
 	var tarifIDRG *int64
 	if enableIDRG {
-		idrgCode = res.IDRGCode
-		sevIDRG = res.SeverityIDRG
-		tarifIDRG = res.TarifIDRGSimulasi
+		if res.IDRGCode != nil {
+			if trimmed := truncateRunes(*res.IDRGCode, 32); trimmed != "" {
+				idrgCode = &trimmed
+			}
+		}
+		if res.SeverityIDRG != nil {
+			if trimmed := strings.TrimSpace(*res.SeverityIDRG); trimmed != "" {
+				sevIDRG = &trimmed
+			}
+		}
+		if res.TarifIDRGSimulasi != nil && *res.TarifIDRGSimulasi > 0 {
+			v := *res.TarifIDRGSimulasi
+			tarifIDRG = &v
+		}
 	}
+	kodeKoder := truncateRunes(res.KodeKoder, 32)
+	kelompokKasus := truncateRunes(res.KelompokKasus, 120)
+	inaCBGCode := truncateRunes(res.INACBGCode, 32)
+	severityINACBG := strings.TrimSpace(res.SeverityINACBG)
+
 	const q = `
 		UPDATE claims SET
-			kode_koder = $2,
-			kelompok_kasus = $3,
-			ina_cbg_code = $4,
-			severity_inacbg = $5,
-			tarif_inacbg = $6,
-			tgl_kirim_klaim = $7,
-			idrg_code = COALESCE($8, idrg_code),
-			severity_idrg = COALESCE($9, severity_idrg),
-			tarif_idrg_simulasi = COALESCE($10, tarif_idrg_simulasi),
+			kode_koder = COALESCE(NULLIF($2, ''), kode_koder),
+			kelompok_kasus = COALESCE(NULLIF($3, ''), kelompok_kasus),
+			ina_cbg_code = COALESCE(NULLIF($4, ''), ina_cbg_code),
+			severity_inacbg = COALESCE(NULLIF($5, ''), severity_inacbg),
+			tarif_inacbg = CASE WHEN $6 > 0 THEN $6 ELSE tarif_inacbg END,
+			tgl_kirim_klaim = COALESCE($7, tgl_kirim_klaim),
+			idrg_code = COALESCE(NULLIF($8::varchar, ''), idrg_code),
+			severity_idrg = COALESCE(NULLIF($9::varchar, ''), severity_idrg),
+			tarif_idrg_simulasi = CASE WHEN COALESCE($10, 0) > 0 THEN $10 ELSE tarif_idrg_simulasi END,
 			status_klaim = CASE
 				WHEN $7 IS NOT NULL AND status_klaim = 'BELUM_KIRIM' THEN 'TERKIRIM'
 				ELSE status_klaim
@@ -375,8 +423,8 @@ func (r *PostgresRepository) UpdateClaimFromEKlaim(ctx context.Context, res ekla
 		WHERE no_sep = $1
 	`
 	_, err := r.pool.Exec(ctx, q,
-		res.NoSEP, res.KodeKoder, res.KelompokKasus, res.INACBGCode,
-		res.SeverityINACBG, res.TarifINACBG, res.TglKirimKlaim,
+		res.NoSEP, kodeKoder, kelompokKasus, inaCBGCode,
+		severityINACBG, res.TarifINACBG, res.TglKirimKlaim,
 		idrgCode, sevIDRG, tarifIDRG,
 	)
 	return err
@@ -717,65 +765,6 @@ func (r *PostgresRepository) QueryDashboardSummary(ctx context.Context, filter D
 		return metrics.D01Input{}, nil, err
 	}
 	return in, out, nil
-}
-
-func (r *PostgresRepository) QueryD09Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D09GroupInput, error) {
-	where, args := buildClaimFilterClause(filter, "tahun_pulang", "bulan_pulang")
-	q := `
-		SELECT smf_code, kelompok_kasus_key,
-		       COALESCE(SUM(total_sep), 0)::BIGINT,
-		       COALESCE(SUM(sum_tarif_inacbg), 0)::BIGINT,
-		       COALESCE(SUM(sum_biaya_riil), 0)::BIGINT
-		FROM mv_d09_d11_cost_los_readmisi
-	` + where + `
-		GROUP BY smf_code, kelompok_kasus_key
-	`
-	rows, err := r.pool.Query(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []metrics.D09GroupInput
-	for rows.Next() {
-		var row metrics.D09GroupInput
-		if err := rows.Scan(&row.SMFCode, &row.KelompokKasus, &row.TotalSEP, &row.SumTarifINACBG, &row.SumBiayaRiil); err != nil {
-			return nil, err
-		}
-		out = append(out, row)
-	}
-	return out, rows.Err()
-}
-
-func (r *PostgresRepository) QueryD11Rows(ctx context.Context, filter DashboardFilter, _ int) ([]metrics.D11SMFInput, error) {
-	riFilter := filter
-	riFilter.JenisRawat = "RI"
-	where, args := buildClaimFilterClause(riFilter, "tahun_pulang", "bulan_pulang")
-	q := `
-		SELECT smf_code,
-		       COALESCE(SUM(total_sep), 0)::BIGINT,
-		       COALESCE(SUM(sum_los_hari), 0)::BIGINT,
-		       COALESCE(SUM(count_los_panjang), 0)::BIGINT,
-		       COALESCE(SUM(count_readmisi_30d), 0)::BIGINT
-		FROM mv_d09_d11_cost_los_readmisi
-	` + where + `
-		GROUP BY smf_code
-	`
-	rows, err := r.pool.Query(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []metrics.D11SMFInput
-	for rows.Next() {
-		var row metrics.D11SMFInput
-		if err := rows.Scan(&row.SMFCode, &row.TotalRI, &row.SumLOSHari, &row.CountLOSPanjang, &row.CountReadmisi30); err != nil {
-			return nil, err
-		}
-		out = append(out, row)
-	}
-	return out, rows.Err()
 }
 
 func (r *PostgresRepository) QueryD12Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D12SMFInput, error) {

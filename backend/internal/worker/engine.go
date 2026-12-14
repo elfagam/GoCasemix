@@ -95,6 +95,7 @@ type EngineOptions struct {
 	MaxRetries       int
 	BaseBackoff      time.Duration
 	MVDebounceWindow time.Duration
+	EKlaimBatchSize  int
 	Logger           *slog.Logger
 }
 
@@ -128,6 +129,9 @@ func NewEngine(
 	}
 	if opts.MVDebounceWindow <= 0 {
 		opts.MVDebounceWindow = 60 * time.Second
+	}
+	if opts.EKlaimBatchSize <= 0 {
+		opts.EKlaimBatchSize = 500
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
@@ -228,7 +232,7 @@ func (e *Engine) RunWorkerB(ctx context.Context) (SyncResult, error) {
 		return SyncResult{WorkerName: WorkerBEKlaim, Status: "DISABLED"}, ErrWorkerDisabled
 	}
 	return e.executeTracked(ctx, WorkerBEKlaim, func(runCtx context.Context, cp *Checkpoint) (fetched, upserted, failed int, err error) {
-		seps, err := e.store.ListPendingEKlaimSEPs(runCtx, 200)
+		seps, err := e.store.ListPendingEKlaimSEPs(runCtx, e.opts.EKlaimBatchSize)
 		if err != nil {
 			return 0, 0, 0, err
 		}
@@ -244,6 +248,13 @@ func (e *Engine) RunWorkerB(ctx context.Context) (SyncResult, error) {
 				if errors.Is(err, crypto.ErrCryptoAuth) {
 					// Fail-fast on invalid E-Klaim key/HMAC signature
 					return fetched, upserted, failed + 1, err
+				}
+				if errors.Is(err, eklaim.ErrClaimNotFound) {
+					// Stamp eklaim_synced_at non-destructively so missing SEPs do not head-of-line block the queue.
+					if stampErr := e.store.UpdateClaimFromEKlaim(runCtx, eklaim.EKlaimGroupingResult{NoSEP: noSEP}, false); stampErr != nil {
+						failed++
+					}
+					continue
 				}
 				failed++
 				continue
@@ -396,8 +407,8 @@ func (e *Engine) withRetry(ctx context.Context, op func() error) error {
 		if lastErr == nil {
 			return nil
 		}
-		// Never retry cryptographic auth/key errors
-		if errors.Is(lastErr, crypto.ErrCryptoAuth) {
+		// Never retry cryptographic auth/key errors or missing E-Klaim claims (E2004)
+		if errors.Is(lastErr, crypto.ErrCryptoAuth) || errors.Is(lastErr, eklaim.ErrClaimNotFound) {
 			return lastErr
 		}
 		if attempt == e.opts.MaxRetries-1 {

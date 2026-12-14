@@ -17,6 +17,7 @@ import (
 )
 
 type memClaim struct {
+	simrs.DPJPCodes
 	NoSEP             string
 	TglPulang         time.Time
 	JenisRawat        string
@@ -235,6 +236,18 @@ func (r *MemoryRepository) seedDefaults() {
 
 func cloneUserRecord(u *UserRecord) UserRecord {
 	cp := *u
+	if u.WhatsAppNumber != nil {
+		number := *u.WhatsAppNumber
+		cp.WhatsAppNumber = &number
+	}
+	if u.WhatsAppVerifiedAt != nil {
+		verifiedAt := *u.WhatsAppVerifiedAt
+		cp.WhatsAppVerifiedAt = &verifiedAt
+	}
+	if u.KodeDokterKhanza != nil {
+		code := *u.KodeDokterKhanza
+		cp.KodeDokterKhanza = &code
+	}
 	if u.EmployeeCode != nil {
 		v := *u.EmployeeCode
 		cp.EmployeeCode = &v
@@ -347,23 +360,29 @@ func (r *MemoryRepository) CreateUser(_ context.Context, input CreateUserInput) 
 		}
 	}
 
+	if r.dpjpCodeInUse(input.RoleCode, input.KodeDokterKhanza, 0) {
+		return nil, ErrConflict
+	}
+
 	now := time.Now().UTC()
 	if r.nextUserID <= 0 {
 		r.nextUserID = 1
 	}
 	u := &UserRecord{
-		ID:           r.nextUserID,
-		Username:     input.Username,
-		FullName:     input.FullName,
-		EmployeeCode: input.EmployeeCode,
-		PasswordHash: input.PasswordHash,
-		RoleCode:     input.RoleCode,
-		SMFCode:      input.SMFCode,
-		KodeKoder:    input.KodeKoder,
-		IsActive:     input.IsActive,
-		FRM024Ref:    input.FRM024Ref,
-		CreatedAt:    now,
-		UpdatedAt:    now,
+		DPJPContact:      input.DPJPContact,
+		ID:               r.nextUserID,
+		Username:         input.Username,
+		FullName:         input.FullName,
+		EmployeeCode:     input.EmployeeCode,
+		PasswordHash:     input.PasswordHash,
+		RoleCode:         input.RoleCode,
+		SMFCode:          input.SMFCode,
+		KodeKoder:        input.KodeKoder,
+		KodeDokterKhanza: input.KodeDokterKhanza,
+		IsActive:         input.IsActive,
+		FRM024Ref:        input.FRM024Ref,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 	r.nextUserID++
 	stored := cloneUserRecord(u)
@@ -382,7 +401,12 @@ func (r *MemoryRepository) UpdateUser(_ context.Context, id int64, input UpdateU
 	if !ok {
 		return nil, ErrNotFound
 	}
+	if r.dpjpCodeInUse(input.RoleCode, input.KodeDokterKhanza, id) {
+		return nil, ErrConflict
+	}
 	u.FullName = input.FullName
+	u.DPJPContact = input.DPJPContact
+	u.KodeDokterKhanza = input.KodeDokterKhanza
 	if input.EmployeeCode != nil {
 		v := *input.EmployeeCode
 		u.EmployeeCode = &v
@@ -554,6 +578,9 @@ func (r *MemoryRepository) UpsertClaimFromSIMRS(_ context.Context, ep simrs.SIMR
 	c.JenisRawat = ep.JenisRawat
 	c.SMFCode = ep.SMFCode
 	c.KelasRawat = ep.KelasRawat
+	if ep.SumberKodeDPJP != "" || c.KodeDPJP != ep.KodeDPJP {
+		c.DPJPCodes = ep.DPJPCodes
+	}
 	c.KodeDPJP = ep.KodeDPJP
 	c.BiayaRiilRS = ep.BiayaRiilRS
 	c.LOSHari = ep.LOSHari
@@ -567,15 +594,36 @@ func (r *MemoryRepository) UpsertClaimFromSIMRS(_ context.Context, ep simrs.SIMR
 func (r *MemoryRepository) ListPendingEKlaimSEPs(_ context.Context, limit int) ([]string, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	var out []string
+	type pendingClaim struct {
+		sep            string
+		tglPulang      time.Time
+		simrsUpdatedAt time.Time
+	}
+	var pending []pendingClaim
 	for sep, c := range r.claims {
 		if c.EKlaimSyncedAt == nil || c.SIMRSUpdatedAt.After(*c.EKlaimSyncedAt) {
-			out = append(out, sep)
+			pending = append(pending, pendingClaim{
+				sep:            sep,
+				tglPulang:      c.TglPulang,
+				simrsUpdatedAt: c.SIMRSUpdatedAt,
+			})
 		}
 	}
-	sort.Strings(out)
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
+	sort.Slice(pending, func(i, j int) bool {
+		if !pending[i].tglPulang.Equal(pending[j].tglPulang) {
+			return pending[i].tglPulang.After(pending[j].tglPulang)
+		}
+		if !pending[i].simrsUpdatedAt.Equal(pending[j].simrsUpdatedAt) {
+			return pending[i].simrsUpdatedAt.After(pending[j].simrsUpdatedAt)
+		}
+		return pending[i].sep < pending[j].sep
+	})
+	if limit > 0 && len(pending) > limit {
+		pending = pending[:limit]
+	}
+	out := make([]string, len(pending))
+	for i, p := range pending {
+		out[i] = p.sep
 	}
 	return out, nil
 }
@@ -587,16 +635,40 @@ func (r *MemoryRepository) UpdateClaimFromEKlaim(_ context.Context, res eklaim.E
 	if !ok {
 		return nil
 	}
-	c.KodeKoder = res.KodeKoder
-	c.KelompokKasus = res.KelompokKasus
-	c.INACBGCode = res.INACBGCode
-	c.SeverityINACBG = res.SeverityINACBG
-	c.TarifINACBG = res.TarifINACBG
-	c.TglKirimKlaim = res.TglKirimKlaim
+	if v := truncateRunes(res.KodeKoder, 32); v != "" {
+		c.KodeKoder = v
+	}
+	if v := truncateRunes(res.KelompokKasus, 120); v != "" {
+		c.KelompokKasus = v
+	}
+	if v := truncateRunes(res.INACBGCode, 32); v != "" {
+		c.INACBGCode = v
+	}
+	if v := strings.TrimSpace(res.SeverityINACBG); v != "" {
+		c.SeverityINACBG = v
+	}
+	if res.TarifINACBG > 0 {
+		c.TarifINACBG = res.TarifINACBG
+	}
+	if res.TglKirimKlaim != nil {
+		t := *res.TglKirimKlaim
+		c.TglKirimKlaim = &t
+	}
 	if enableIDRG {
-		c.IDRGCode = res.IDRGCode
-		c.SeverityIDRG = res.SeverityIDRG
-		c.TarifIDRGSimulasi = res.TarifIDRGSimulasi
+		if res.IDRGCode != nil {
+			if v := truncateRunes(*res.IDRGCode, 32); v != "" {
+				c.IDRGCode = &v
+			}
+		}
+		if res.SeverityIDRG != nil {
+			if v := strings.TrimSpace(*res.SeverityIDRG); v != "" {
+				c.SeverityIDRG = &v
+			}
+		}
+		if res.TarifIDRGSimulasi != nil && *res.TarifIDRGSimulasi > 0 {
+			v := *res.TarifIDRGSimulasi
+			c.TarifIDRGSimulasi = &v
+		}
 	}
 	if res.TglKirimKlaim != nil && c.StatusKlaim == "BELUM_KIRIM" {
 		c.StatusKlaim = "TERKIRIM"
@@ -827,37 +899,18 @@ func (r *MemoryRepository) QueryDashboardSummary(_ context.Context, filter Dashb
 	return in, rows, nil
 }
 
-func (r *MemoryRepository) QueryD09Rows(_ context.Context, filter DashboardFilter) ([]metrics.D09GroupInput, error) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	var out []metrics.D09GroupInput
-	for _, c := range r.claims {
-		if !matchesClaimFilter(c, filter) {
-			continue
-		}
-		kk := c.KelompokKasus
-		if kk == "" {
-			kk = "LAINNYA"
-		}
-		out = append(out, metrics.D09GroupInput{
-			SMFCode:        c.SMFCode,
-			KelompokKasus:  kk,
-			TotalSEP:       1,
-			SumTarifINACBG: effectiveTarifINACBG(c),
-			SumBiayaRiil:   c.BiayaRiilRS,
-		})
-	}
-	return out, nil
-}
-
 func (r *MemoryRepository) QueryD11Rows(_ context.Context, filter DashboardFilter, longLOSThreshold int) ([]metrics.D11SMFInput, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	if filter.JenisRawat == "RJ" {
+		return nil, nil
+	}
+	asOf := costDate(filter.AsOfDate)
 	riFilter := filter
 	riFilter.JenisRawat = "RI"
 	bySMF := make(map[string]*metrics.D11SMFInput)
 	for _, c := range r.claims {
-		if !matchesClaimFilter(c, riFilter) {
+		if !matchesClaimFilter(c, riFilter) || c.TglPulang.Format(time.DateOnly) > asOf {
 			continue
 		}
 		agg, ok := bySMF[c.SMFCode]

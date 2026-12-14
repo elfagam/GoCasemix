@@ -3,6 +3,8 @@ package eklaim
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -61,32 +63,48 @@ type eklaimClaimResponse struct {
 }
 
 type eklaimClaimData struct {
-	NomorSEP       string             `json:"nomor_sep"`
-	CoderNIK       string             `json:"coder_nik"`
-	KodeKoder      string             `json:"kode_koder"`
-	KlaimStatusCD  string             `json:"klaim_status_cd"`
-	KemenkesDCStat string             `json:"kemenkes_dc_status_cd"`
-	TglKirim       string             `json:"tgl_kirim"`
-	SentAt         string             `json:"sent_at"`
-	Grouper        *eklaimGrouperData `json:"grouper"`
+	NomorSEP           string             `json:"nomor_sep"`
+	CoderNIK           string             `json:"coder_nik"`
+	CoderNM            string             `json:"coder_nm"`
+	KodeKoder          string             `json:"kode_koder"`
+	KlaimStatusCD      string             `json:"klaim_status_cd"`
+	KemenkesDCStat     string             `json:"kemenkes_dc_status_cd"`
+	BPJSDCSentDttm     string             `json:"bpjs_dc_sent_dttm"`
+	KemenkesDCSentDttm string             `json:"kemenkes_dc_sent_dttm"`
+	TglKirim           string             `json:"tgl_kirim"`
+	SentAt             string             `json:"sent_at"`
+	Grouper            *eklaimGrouperData `json:"grouper"`
 }
 
 type eklaimGrouperData struct {
-	Response *struct {
-		CBG *eklaimCBG `json:"cbg"`
-	} `json:"response"`
-	ResponseIDRG *eklaimIDRG `json:"response_idrg"`
-	IDRG         *eklaimIDRG `json:"idrg"`
+	ResponseINACBG *eklaimGrouperINACBG `json:"response_inacbg"`
+	Response       *eklaimGrouperINACBG `json:"response"`
+	ResponseIDRG   *eklaimIDRG          `json:"response_idrg"`
+	IDRG           *eklaimIDRG          `json:"idrg"`
+}
+
+type eklaimGrouperINACBG struct {
+	CBG        *eklaimCBG      `json:"cbg"`
+	Tariff     json.RawMessage `json:"tariff"`
+	BaseTariff json.RawMessage `json:"base_tariff"`
 }
 
 type eklaimCBG struct {
 	Code        string          `json:"code"`
 	Description string          `json:"description"`
 	Tariff      json.RawMessage `json:"tariff"`
+	BaseTariff  json.RawMessage `json:"base_tariff"`
 	Severity    string          `json:"severity"`
 }
 
 type eklaimIDRG struct {
+	// E-Klaim 5.10.7 response_idrg fields
+	DRGCode        string          `json:"drg_code"`
+	DRGDescription string          `json:"drg_description"`
+	TotalTarif     json.RawMessage `json:"total_tarif"`
+	CostWeight     json.RawMessage `json:"cost_weight"`
+	MDCNumber      string          `json:"mdc_number"`
+	// Legacy idrg / response_idrg fields
 	Code     string          `json:"code"`
 	Severity string          `json:"severity"`
 	Tariff   json.RawMessage `json:"tariff"`
@@ -141,6 +159,9 @@ func (a *LiveAdapter) GetClaimData(ctx context.Context, noSEP string) (*EKlaimGr
 	}
 
 	metaCode := parseMetaCode(env.Metadata.Code)
+	if metaCode == 400 && strings.EqualFold(strings.TrimSpace(env.Metadata.ErrorNo), "E2004") {
+		return nil, fmt.Errorf("%w: sep=%s (%s)", ErrClaimNotFound, strings.TrimSpace(noSEP), env.Metadata.Message)
+	}
 	if metaCode != 200 {
 		return nil, fmt.Errorf("eklaim ws error code=%d (%s): %s", metaCode, env.Metadata.ErrorNo, env.Metadata.Message)
 	}
@@ -151,43 +172,53 @@ func (a *LiveAdapter) GetClaimData(ctx context.Context, noSEP string) (*EKlaimGr
 	d := env.Response.Data
 	res := &EKlaimGroupingResult{
 		NoSEP:     strings.TrimSpace(d.NomorSEP),
-		KodeKoder: firstNonEmpty(d.KodeKoder, d.CoderNIK),
+		KodeKoder: sanitizeCoderID(d.KodeKoder, d.CoderNIK, d.CoderNM),
 	}
 	if res.NoSEP == "" {
 		res.NoSEP = strings.TrimSpace(noSEP)
 	}
 
-	if d.Grouper != nil && d.Grouper.Response != nil && d.Grouper.Response.CBG != nil {
-		cbg := d.Grouper.Response.CBG
-		res.INACBGCode = strings.TrimSpace(cbg.Code)
-		res.KelompokKasus = strings.TrimSpace(cbg.Description)
-		res.SeverityINACBG = firstNonEmpty(strings.TrimSpace(cbg.Severity), extractSeverityFromCode(res.INACBGCode))
-		tarif, err := parseWholeIDR(cbg.Tariff)
-		if err != nil {
-			return nil, fmt.Errorf("parse eklaim cbg tariff for sep %s: %w", res.NoSEP, err)
+	if d.Grouper != nil {
+		var inaResp *eklaimGrouperINACBG
+		if d.Grouper.ResponseINACBG != nil && d.Grouper.ResponseINACBG.CBG != nil {
+			inaResp = d.Grouper.ResponseINACBG
+		} else if d.Grouper.Response != nil && d.Grouper.Response.CBG != nil {
+			inaResp = d.Grouper.Response
 		}
-		res.TarifINACBG = tarif
+		if inaResp != nil && inaResp.CBG != nil {
+			cbg := inaResp.CBG
+			res.INACBGCode = strings.TrimSpace(cbg.Code)
+			res.KelompokKasus = strings.TrimSpace(cbg.Description)
+			res.SeverityINACBG = firstNonEmpty(strings.TrimSpace(cbg.Severity), extractSeverityFromCode(res.INACBGCode))
+			tarif, err := parseFirstWholeIDR(cbg.Tariff, inaResp.Tariff, cbg.BaseTariff, inaResp.BaseTariff)
+			if err != nil {
+				return nil, fmt.Errorf("parse eklaim cbg tariff for sep %s: %w", res.NoSEP, err)
+			}
+			res.TarifINACBG = tarif
+		}
 	}
 
-	if ts := firstNonEmpty(d.TglKirim, d.SentAt); ts != "" {
+	for _, ts := range []string{d.BPJSDCSentDttm, d.KemenkesDCSentDttm, d.TglKirim, d.SentAt} {
 		if parsed, ok := parseEKlaimTimestamp(ts); ok {
 			res.TglKirimKlaim = &parsed
+			break
 		}
 	}
 
 	if a.enableIDRG && d.Grouper != nil {
 		idrg := d.Grouper.ResponseIDRG
-		if idrg == nil {
+		if idrg == nil || firstNonEmpty(idrg.DRGCode, idrg.Code) == "" {
 			idrg = d.Grouper.IDRG
 		}
-		if idrg != nil && strings.TrimSpace(idrg.Code) != "" {
-			code := strings.TrimSpace(idrg.Code)
-			res.IDRGCode = &code
-			if sev := firstNonEmpty(strings.TrimSpace(idrg.Severity), extractSeverityFromCode(code)); sev != "" {
-				res.SeverityIDRG = &sev
-			}
-			if tarif, err := parseWholeIDR(idrg.Tariff); err == nil && tarif > 0 {
-				res.TarifIDRGSimulasi = &tarif
+		if idrg != nil {
+			if code := firstNonEmpty(idrg.DRGCode, idrg.Code); code != "" {
+				res.IDRGCode = &code
+				if sev := firstNonEmpty(strings.TrimSpace(idrg.Severity), extractSeverityFromCode(code)); sev != "" {
+					res.SeverityIDRG = &sev
+				}
+				if tarif, err := parseFirstWholeIDR(idrg.TotalTarif, idrg.Tariff); err == nil && tarif > 0 {
+					res.TarifIDRGSimulasi = &tarif
+				}
 			}
 		}
 	}
@@ -241,14 +272,32 @@ func parseWholeIDR(raw json.RawMessage) (int64, error) {
 	return val, nil
 }
 
+func parseFirstWholeIDR(raws ...json.RawMessage) (int64, error) {
+	for _, raw := range raws {
+		s := strings.TrimSpace(string(raw))
+		if s == "" || s == "null" || s == `""` {
+			continue
+		}
+		val, err := parseWholeIDR(raw)
+		if err != nil {
+			return 0, err
+		}
+		if val > 0 {
+			return val, nil
+		}
+	}
+	return 0, nil
+}
+
 func extractSeverityFromCode(code string) string {
-	parts := strings.Split(strings.TrimSpace(code), "-")
-	if len(parts) == 0 {
+	trimmed := strings.TrimSpace(code)
+	if trimmed == "" || !strings.Contains(trimmed, "-") {
 		return ""
 	}
-	last := strings.ToUpper(parts[len(parts)-1])
+	parts := strings.Split(trimmed, "-")
+	last := strings.ToUpper(strings.TrimSpace(parts[len(parts)-1]))
 	switch last {
-	case "I", "II", "III":
+	case "0", "I", "II", "III":
 		return last
 	default:
 		return ""
@@ -256,17 +305,57 @@ func extractSeverityFromCode(code string) string {
 }
 
 func parseEKlaimTimestamp(s string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || trimmed == "-" || trimmed == "0000-00-00" || trimmed == "0000-00-00 00:00:00" {
+		return time.Time{}, false
+	}
 	layouts := []string{
 		time.RFC3339,
 		"2006-01-02 15:04:05",
 		"2006-01-02",
 	}
 	for _, layout := range layouts {
-		if t, err := time.Parse(layout, strings.TrimSpace(s)); err == nil {
+		if t, err := time.Parse(layout, trimmed); err == nil {
 			return t.UTC(), true
 		}
 	}
 	return time.Time{}, false
+}
+
+func sanitizeCoderID(kodeKoder, coderNIK, coderNM string) string {
+	raw := ""
+	for _, cand := range []string{kodeKoder, coderNIK, coderNM} {
+		trimmed := strings.TrimSpace(cand)
+		if trimmed != "" && trimmed != "-" {
+			raw = trimmed
+			break
+		}
+	}
+	if raw == "" {
+		return ""
+	}
+	if isNumericNIK16(raw) {
+		sum := sha256.Sum256([]byte(raw))
+		return "KDR-" + strings.ToUpper(hex.EncodeToString(sum[:4]))
+	}
+	normalized := strings.Join(strings.Fields(raw), " ")
+	runes := []rune(normalized)
+	if len(runes) > 32 {
+		return string(runes[:32])
+	}
+	return normalized
+}
+
+func isNumericNIK16(s string) bool {
+	if len(s) != 16 {
+		return false
+	}
+	for i := 0; i < 16; i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func firstNonEmpty(vals ...string) string {

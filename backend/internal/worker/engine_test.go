@@ -78,9 +78,13 @@ func (s *fakeStore) UpdateClaimFromEKlaim(_ context.Context, res eklaim.EKlaimGr
 	if !ok {
 		return nil
 	}
-	c.TarifINACBG = res.TarifINACBG
-	c.TglKirimKlaim = res.TglKirimKlaim
-	if enableIDRG {
+	if res.TarifINACBG > 0 {
+		c.TarifINACBG = res.TarifINACBG
+	}
+	if res.TglKirimKlaim != nil {
+		c.TglKirimKlaim = res.TglKirimKlaim
+	}
+	if enableIDRG && res.IDRGCode != nil {
 		c.IDRGCode = res.IDRGCode
 	}
 	// Safe promotion invariant: ONLY promote BELUM_KIRIM -> TERKIRIM when tgl_kirim_klaim IS NOT NULL
@@ -246,6 +250,51 @@ func TestEngine_CryptoAuthFailFastNoRetry(t *testing.T) {
 	}
 	if flaky.attempts != 1 {
 		t.Fatalf("expected fail-fast (1 attempt), got %d attempts", flaky.attempts)
+	}
+}
+
+func TestEngine_WorkerB_ErrClaimNotFoundNoRetryAndNonDestructive(t *testing.T) {
+	store := newFakeStore()
+	_ = store.UpsertClaimFromSIMRS(context.Background(), simrs.SIMRSEpisode{
+		NoSEP:          "SEP-E2004-MISSING",
+		SIMRSUpdatedAt: time.Now().UTC().Add(-time.Minute),
+	})
+	// Simulate V-Klaim backfilled tariff already present on the claim.
+	store.claims["SEP-E2004-MISSING"].TarifINACBG = 6500000
+	store.claims["SEP-E2004-MISSING"].StatusKlaim = "LAYAK"
+
+	flaky := &flakyEKlaim{err: eklaim.ErrClaimNotFound}
+	eng := NewEngine(store, simrs.NewMockAdapter(), flaky, vklaim.NewMockAdapter(), EngineOptions{
+		MaxRetries:  5,
+		BaseBackoff: time.Millisecond,
+	})
+	if eng.opts.EKlaimBatchSize != 500 {
+		t.Fatalf("expected default EKlaimBatchSize=500, got %d", eng.opts.EKlaimBatchSize)
+	}
+
+	res, err := eng.RunWorkerB(context.Background())
+	if err != nil {
+		t.Fatalf("RunWorkerB should not fail on E2004, got: %v", err)
+	}
+	if flaky.attempts != 1 {
+		t.Fatalf("expected zero retries on ErrClaimNotFound (1 attempt), got %d", flaky.attempts)
+	}
+	if res.Status != "SUCCESS" || res.RecordsFailed != 0 || res.RecordsFetched != 1 {
+		t.Fatalf("expected SUCCESS with 0 failures and 1 fetched, got %+v", res)
+	}
+
+	c := store.claims["SEP-E2004-MISSING"]
+	if c.EKlaimSyncedAt == nil {
+		t.Fatalf("expected eklaim_synced_at to be stamped on E2004")
+	}
+	if c.TarifINACBG != 6500000 || c.StatusKlaim != "LAYAK" {
+		t.Fatalf("E2004 stamp must be non-destructive: got tarif=%d status=%s", c.TarifINACBG, c.StatusKlaim)
+	}
+
+	// Verify claim is no longer pending (no head-of-line blocking).
+	pending, _ := store.ListPendingEKlaimSEPs(context.Background(), 500)
+	if len(pending) != 0 {
+		t.Fatalf("expected 0 pending SEPs after E2004 stamp, got %v", pending)
 	}
 }
 
