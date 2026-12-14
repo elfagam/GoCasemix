@@ -1140,7 +1140,7 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
         </div>
         <div class="overflow-x-auto">
           <table class="min-w-full divide-y divide-slate-200 text-xs">
-            <thead class="bg-slate-50 text-left font-semibold uppercase tracking-wide text-slate-500">
+            <thead class="border-b border-slate-200/80 bg-slate-50/80 text-left table-th">
               <tr>
                 <th class="px-4 py-3">SMF</th>
                 <th class="px-4 py-3 text-right">Total RI</th>
@@ -1390,7 +1390,7 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
 
         <div class="overflow-x-auto">
           <table class="min-w-full divide-y divide-slate-200 text-xs">
-            <thead class="bg-slate-50 text-left font-semibold uppercase tracking-wide text-slate-500">
+            <thead class="border-b border-slate-200/80 bg-slate-50/80 text-left table-th">
               <tr>
                 <th class="px-4 py-3">Periode</th>
                 <th class="px-4 py-3">Status</th>

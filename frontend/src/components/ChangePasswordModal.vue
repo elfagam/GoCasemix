@@ -172,13 +172,13 @@ async function handleSubmit(): Promise<void> {
   <Teleport to="body">
     <div
       v-if="props.open"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
+      class="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby="change-password-title"
       @click.self="handleClose()"
     >
-      <div class="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+      <div class="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xl">
         <!-- Modal Header -->
         <div class="flex items-start justify-between gap-3 border-b border-slate-200 bg-slate-50/70 px-5 py-4">
           <div class="flex items-center gap-3">

@@ -65,16 +65,16 @@ const severityMeta = computed(() => {
 
 <template>
   <section
-    class="print-avoid-break relative overflow-hidden rounded-xl border shadow-sm"
+    class="print-avoid-break relative overflow-hidden rounded-xl border shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
     :class="[
       severityMeta.wrapperClass,
-      props.compact ? 'px-3.5 py-3 sm:px-4 sm:py-3' : 'p-4 sm:p-5',
+      props.compact ? 'px-3.5 py-3 sm:px-4 sm:py-3.5' : 'p-4 sm:p-5',
     ]"
     aria-label="Narasi Eksekutif Jawaban Singkat"
   >
-    <div class="absolute inset-y-0 left-0 w-1" :class="severityMeta.accentClass" />
+    <div class="absolute inset-y-0 left-0 w-1.5" :class="severityMeta.accentClass" />
 
-    <div class="pl-2">
+    <div class="pl-2.5">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <component :is="severityMeta.icon" class="h-4 w-4 shrink-0" :class="severityMeta.iconClass" />
@@ -107,7 +107,7 @@ const severityMeta = computed(() => {
         :class="props.compact ? 'mt-1.5 space-y-1' : 'mt-3 space-y-2'"
       >
         <p
-          class="font-semibold leading-snug text-slate-900"
+          class="font-semibold leading-snug tracking-tight text-slate-900"
           :class="props.compact ? 'text-xs sm:text-sm' : 'text-sm'"
         >
           {{ props.narrative.headline }}

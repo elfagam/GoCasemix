@@ -115,14 +115,14 @@ const deltaClass = computed(() => {
 
 <template>
   <article
-    class="print-avoid-break flex flex-col justify-between rounded-xl border p-4 shadow-sm sm:p-5"
+    class="print-avoid-break flex flex-col justify-between rounded-xl border p-4 sm:p-5"
     :class="[
       !props.loading && props.noData
-        ? 'border-dashed border-slate-300 bg-slate-50/70'
+        ? 'border-dashed border-slate-300 bg-slate-50/70 shadow-none'
         : 'card-surface',
       props.clickable
-        ? 'group cursor-pointer transition-all hover:border-clinical-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-clinical-500 focus-visible:ring-offset-2'
-        : '',
+        ? 'group cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:border-clinical-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-clinical-500 focus-visible:ring-offset-2'
+        : 'transition-colors duration-150',
     ]"
     :role="props.clickable ? 'button' : undefined"
     :tabindex="props.clickable ? 0 : undefined"
@@ -134,7 +134,7 @@ const deltaClass = computed(() => {
       <div class="flex items-center justify-between gap-2">
         <span
           v-if="props.code"
-          class="font-mono text-[11px] font-semibold uppercase tracking-wider text-clinical-700"
+          class="rounded bg-clinical-50/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-clinical-700"
         >
           {{ props.code }}
         </span>
@@ -155,7 +155,7 @@ const deltaClass = computed(() => {
         </div>
       </div>
 
-      <p class="mt-2 text-xs font-semibold text-slate-600">
+      <p class="mt-2.5 text-xs font-medium leading-snug text-slate-600">
         {{ props.label }}
       </p>
 
@@ -169,7 +169,7 @@ const deltaClass = computed(() => {
       </div>
       <template v-else>
         <p
-          class="mt-2 text-xl font-bold tracking-tight tabular-nums sm:text-2xl"
+          class="mt-1.5 text-xl font-bold tracking-tight tabular-nums sm:text-2xl"
           :class="isEmptyValue ? 'text-slate-400' : 'text-slate-900'"
         >
           {{ formattedValue }}

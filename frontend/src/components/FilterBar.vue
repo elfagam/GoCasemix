@@ -102,7 +102,7 @@ function handleReset(): void {
             <select
               id="filter-tahun"
               v-model.number="appStore.filters.tahun"
-              class="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 shadow-sm focus:border-clinical-500 focus:outline-none focus:ring-2 focus:ring-clinical-500/20"
+              class="mt-1.5 block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 shadow-sm transition-colors hover:border-slate-300 focus:border-clinical-500 focus:outline-none focus:ring-2 focus:ring-clinical-500/20"
             >
               <option v-for="year in yearOptions" :key="year" :value="year">
                 {{ year }}
@@ -118,7 +118,7 @@ function handleReset(): void {
             <select
               id="filter-bulan"
               v-model="appStore.filters.bulan"
-              class="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 shadow-sm focus:border-clinical-500 focus:outline-none focus:ring-2 focus:ring-clinical-500/20"
+              class="mt-1.5 block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 shadow-sm transition-colors hover:border-slate-300 focus:border-clinical-500 focus:outline-none focus:ring-2 focus:ring-clinical-500/20"
             >
               <option v-for="month in MONTH_OPTIONS" :key="String(month.value)" :value="month.value">
                 {{ month.label }}
@@ -134,7 +134,7 @@ function handleReset(): void {
             <select
               id="filter-jenis"
               v-model="appStore.filters.jenis_rawat"
-              class="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 shadow-sm focus:border-clinical-500 focus:outline-none focus:ring-2 focus:ring-clinical-500/20"
+              class="mt-1.5 block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 shadow-sm transition-colors hover:border-slate-300 focus:border-clinical-500 focus:outline-none focus:ring-2 focus:ring-clinical-500/20"
             >
               <option v-for="opt in jenisRawatOptions" :key="opt.value" :value="opt.value">
                 {{ opt.label }}
@@ -160,7 +160,7 @@ function handleReset(): void {
               id="filter-smf"
               v-model="appStore.filters.smf_code"
               :disabled="authStore.isSmfLocked"
-              class="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 shadow-sm focus:border-clinical-500 focus:outline-none focus:ring-2 focus:ring-clinical-500/20 disabled:cursor-not-allowed disabled:bg-amber-50/50 disabled:text-slate-700"
+              class="mt-1.5 block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 shadow-sm transition-colors hover:border-slate-300 focus:border-clinical-500 focus:outline-none focus:ring-2 focus:ring-clinical-500/20 disabled:cursor-not-allowed disabled:bg-amber-50/50 disabled:text-slate-700"
             >
               <option v-if="!authStore.isSmfLocked" value="">Semua SMF</option>
               <option
@@ -187,7 +187,7 @@ function handleReset(): void {
         <div class="flex shrink-0 items-center gap-2">
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm transition-colors hover:bg-slate-50"
+            class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm transition-colors hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-clinical-500 focus-visible:ring-offset-1"
             title="Kembalikan filter ke default"
             @click="handleReset()"
           >
@@ -197,7 +197,7 @@ function handleReset(): void {
           <button
             type="button"
             :disabled="props.loading"
-            class="inline-flex items-center gap-1.5 rounded-lg bg-clinical-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-clinical-700 disabled:opacity-60"
+            class="inline-flex items-center gap-1.5 rounded-lg bg-clinical-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-clinical-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-clinical-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60"
             @click="emit('refresh')"
           >
             <RefreshCw class="h-3.5 w-3.5" :class="props.loading ? 'animate-spin' : ''" />

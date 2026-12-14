@@ -88,7 +88,7 @@ onMounted(() => {
         <div class="border-b border-slate-100 bg-slate-50/60 px-6 py-4">
           <h2 class="text-sm font-bold text-slate-900">Masuk ke Dashboard Analitik</h2>
           <p class="mt-0.5 text-xs text-slate-500">
-            Gunakan akun internal RSAS pribadi Anda (RBAC 7 peran · sesi HttpOnly aman).
+            Gunakan akun internal RSAS pribadi Anda (RBAC 9 peran · sesi HttpOnly aman).
           </p>
         </div>
 

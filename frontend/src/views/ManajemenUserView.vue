@@ -729,7 +729,7 @@ onBeforeUnmount(() => {
       <!-- Table Content -->
       <div v-else class="overflow-x-auto">
         <table class="min-w-full divide-y divide-slate-200 text-left text-xs">
-          <thead class="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+          <thead class="border-b border-slate-200/80 bg-slate-50/80 table-th">
             <tr>
               <th scope="col" class="px-4 py-3 sm:px-5">Username</th>
               <th scope="col" class="px-4 py-3">Nama Lengkap &amp; NIP</th>
@@ -902,13 +902,13 @@ onBeforeUnmount(() => {
     <Teleport to="body">
       <div
         v-if="createModalOpen"
-        class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
+        class="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
         role="dialog"
         aria-modal="true"
         aria-labelledby="create-user-title"
         @click.self="closeCreateModal()"
       >
-        <div class="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl">
+        <div class="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200/80 bg-white shadow-xl">
           <div class="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-slate-200 bg-slate-50/95 px-5 py-4 backdrop-blur">
             <div class="flex items-center gap-3">
               <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-clinical-100 text-clinical-700">
@@ -1180,13 +1180,13 @@ onBeforeUnmount(() => {
     <Teleport to="body">
       <div
         v-if="editModalOpen && editingUser"
-        class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
+        class="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
         role="dialog"
         aria-modal="true"
         aria-labelledby="edit-user-title"
         @click.self="closeEditModal()"
       >
-        <div class="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl">
+        <div class="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200/80 bg-white shadow-xl">
           <div class="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-slate-200 bg-slate-50/95 px-5 py-4 backdrop-blur">
             <div class="flex items-center gap-3">
               <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-clinical-100 text-clinical-700">
@@ -1360,13 +1360,13 @@ onBeforeUnmount(() => {
     <Teleport to="body">
       <div
         v-if="resetModalOpen && resettingUser"
-        class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
+        class="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
         role="dialog"
         aria-modal="true"
         aria-labelledby="reset-password-title"
         @click.self="closeResetModal()"
       >
-        <div class="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+        <div class="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xl">
           <div class="flex items-start justify-between gap-3 border-b border-slate-200 bg-amber-50/70 px-5 py-4">
             <div class="flex items-center gap-3">
               <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-800">

@@ -216,7 +216,7 @@ onMounted(() => {
           class="group flex items-start gap-3 rounded-lg px-3 py-2.5 transition-colors"
           :class="
             route.name === item.name
-              ? 'bg-clinical-50 text-clinical-800 ring-1 ring-inset ring-clinical-200'
+              ? 'bg-clinical-50/90 text-clinical-800 shadow-[inset_3px_0_0_0_#0284c7] ring-1 ring-inset ring-clinical-200/80'
               : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
           "
           @click="appStore.closeSidebar()"
@@ -249,7 +249,7 @@ onMounted(() => {
             class="group flex items-start gap-3 rounded-lg px-3 py-2.5 transition-colors"
             :class="
               route.name === item.name
-                ? 'bg-clinical-50 text-clinical-800 ring-1 ring-inset ring-clinical-200'
+                ? 'bg-clinical-50/90 text-clinical-800 shadow-[inset_3px_0_0_0_#0284c7] ring-1 ring-inset ring-clinical-200/80'
                 : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
             "
             @click="appStore.closeSidebar()"
@@ -274,7 +274,9 @@ onMounted(() => {
       <!-- Authenticated User Profile & Logout -->
       <div v-if="authStore.user" class="border-t border-slate-200 bg-white px-4 py-3.5">
         <div class="flex items-start gap-2.5">
-          <UserCircle2 class="mt-0.5 h-8 w-8 shrink-0 text-clinical-600" />
+          <div class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-clinical-50 text-clinical-600 ring-1 ring-clinical-200/70">
+            <UserCircle2 class="h-5 w-5" />
+          </div>
           <div class="min-w-0 flex-1">
             <p class="truncate text-xs font-bold text-slate-900">
               {{ authStore.user.display_name || authStore.user.username }}
@@ -362,7 +364,7 @@ onMounted(() => {
         <div class="flex shrink-0 items-center gap-2 sm:gap-2.5">
           <!-- iDRG Feature Flag Badge -->
           <span
-            class="badge-pill border"
+            class="badge-pill border text-[11px] sm:text-xs"
             :class="
               appStore.enableIdrg
                 ? 'border-clinical-200 bg-clinical-50 text-clinical-800'
@@ -378,7 +380,8 @@ onMounted(() => {
               class="h-1.5 w-1.5 rounded-full"
               :class="appStore.enableIdrg ? 'bg-clinical-600' : 'bg-slate-400'"
             />
-            <span>{{ appStore.enableIdrg ? 'iDRG: Aktif' : 'iDRG: Fallback' }}</span>
+            <span class="sm:hidden">{{ appStore.enableIdrg ? 'iDRG' : 'INA-CBG' }}</span>
+            <span class="hidden sm:inline">{{ appStore.enableIdrg ? 'iDRG: Aktif' : 'iDRG: Fallback' }}</span>
           </span>
 
           <!-- API Connection Status -->
