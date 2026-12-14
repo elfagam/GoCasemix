@@ -91,6 +91,58 @@ const JENJANG_OPTIONS: Array<{ value: CoderJenjang; label: string }> = [
   { value: 'KOORDINATOR', label: 'Koordinator' },
 ]
 
+const EKLAIM_AUTO_JENJANG = 'Koder E-Klaim'
+
+function isAutoEklaimJenjang(jenjang: string | null | undefined): boolean {
+  const normalized = (jenjang ?? '').trim().toLowerCase()
+  return normalized === '' || normalized === 'koder e-klaim'
+}
+
+function formatJenjangLabel(jenjang: string | null | undefined): string {
+  const trimmed = (jenjang ?? '').trim()
+  if (!trimmed || trimmed.toLowerCase() === 'koder e-klaim') {
+    return EKLAIM_AUTO_JENJANG
+  }
+  const map: Record<string, string> = {
+    JUNIOR: 'Junior',
+    MADYA: 'Madya',
+    SENIOR: 'Senior',
+    KOORDINATOR: 'Koordinator',
+    LEAD: 'Lead',
+  }
+  return map[trimmed.toUpperCase()] ?? trimmed
+}
+
+function jenjangBadgeClass(jenjang: string | null | undefined): string {
+  if (isAutoEklaimJenjang(jenjang)) {
+    return 'bg-tealcare-50 text-tealcare-700 ring-1 ring-teal-200'
+  }
+  const upper = (jenjang ?? '').trim().toUpperCase()
+  if (upper === 'KOORDINATOR' || upper === 'LEAD') {
+    return 'bg-clinical-50 text-clinical-700 ring-1 ring-clinical-200'
+  }
+  if (upper === 'SENIOR') {
+    return 'bg-slate-100 text-slate-800 ring-1 ring-slate-300'
+  }
+  return 'bg-slate-100 text-slate-700 ring-1 ring-slate-200'
+}
+
+function jenjangBadgeTitle(jenjang: string | null | undefined): string {
+  if (isAutoEklaimJenjang(jenjang)) {
+    return 'Disinkronkan otomatis dari E-Klaim (belum ada override jenjang manual)'
+  }
+  return 'Jenjang koder tercatat melalui input manual (DATA_KODER)'
+}
+
+function escapeTooltipHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
 function formatSumberLabel(sumber: string): string {
   const map: Record<string, string> = {
     INTERNAL: 'Internal',
@@ -201,8 +253,15 @@ const effectiveNarrative = computed<NarrativePayload | null>(() => {
       `Produktivitas tim (${formatInteger(d14.value.total_koder)} koder): rata-rata ${formatDecimal(d14.value.rata_berkas_per_hari_tim, 'berkas/hari')}, total ${formatInteger(d14.value.total_pending_dijawab)} pending dijawab, dan ${formatDecimal(d14.value.total_jam_lembur, 'jam')} lembur.`,
     )
     if (busiest) {
+      const jenjangDesc = isAutoEklaimJenjang(busiest.jenjang)
+        ? 'sinkron otomatis E-Klaim'
+        : `jenjang ${formatJenjangLabel(busiest.jenjang)}`
+      const overtimeSuffix =
+        busiest.jam_lembur > 0
+          ? ` dengan ${formatDecimal(busiest.jam_lembur, 'jam')} lembur`
+          : ''
       bullets.push(
-        `Beban tertinggi tercatat pada ${busiest.kode_koder} (${busiest.jenjang}): ${formatDecimal(busiest.rata_total_berkas_per_hari, 'berkas/hari')} dengan ${formatDecimal(busiest.jam_lembur, 'jam')} lembur.`,
+        `Beban tertinggi tercatat pada ${busiest.kode_koder} (${jenjangDesc}): ${formatDecimal(busiest.rata_total_berkas_per_hari, 'berkas/hari')}${overtimeSuffix}.`,
       )
     }
   }
@@ -214,6 +273,10 @@ const effectiveNarrative = computed<NarrativePayload | null>(() => {
 
   return { severity, headline, bullets }
 })
+
+const hasAutoEklaimCoders = computed<boolean>(() =>
+  (d14.value?.by_koder ?? []).some((row) => isAutoEklaimJenjang(row.jenjang)),
+)
 
 const filteredFindings = computed<AuditFinding[]>(() => {
   if (findingStatusFilter.value === 'ALL') return findings.value
@@ -298,8 +361,13 @@ const d14ChartOption = computed<EChartsCoreOption | null>(() => {
         const first = list[0] as { dataIndex?: number } | undefined
         const row = rows[first?.dataIndex ?? 0]
         if (!row) return ''
+        const safeKode = escapeTooltipHtml(row.kode_koder)
+        const safeJenjang = escapeTooltipHtml(formatJenjangLabel(row.jenjang))
+        const jenjangHtml = isAutoEklaimJenjang(row.jenjang)
+          ? `<span style="font-weight:600;color:#0f766e">(${safeJenjang} · Otomatis)</span>`
+          : `<span style="font-weight:500;color:#475569">(${safeJenjang})</span>`
         return [
-          `<div style="font-weight:700;margin-bottom:4px">${row.kode_koder} (${row.jenjang})</div>`,
+          `<div style="font-weight:700;margin-bottom:4px">${safeKode} ${jenjangHtml}</div>`,
           `<div>Hari Kerja: <strong>${formatInteger(row.hari_kerja)} hari</strong></div>`,
           `<div>Berkas RI: <strong>${formatInteger(row.berkas_ri)}</strong> (${formatDecimal(row.rata_berkas_ri_per_hari, '/hr')})</div>`,
           `<div>Berkas RJ: <strong>${formatInteger(row.berkas_rj)}</strong> (${formatDecimal(row.rata_berkas_rj_per_hari, '/hr')})</div>`,
@@ -899,8 +967,15 @@ async function submitWorkloadForm(): Promise<void> {
 
       <!-- D14 Table per Koder -->
       <div class="card-surface print-avoid-break overflow-hidden">
-        <div class="border-b border-slate-200 px-5 py-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5">
           <h3 class="text-sm font-bold text-slate-900">Rincian Produktivitas &amp; Beban Kerja Koder (DATA_KODER)</h3>
+          <span
+            v-if="hasAutoEklaimCoders"
+            class="badge-pill inline-flex items-center gap-1.5 bg-tealcare-50 text-[10px] font-semibold text-tealcare-700 ring-1 ring-teal-200"
+          >
+            <span class="h-1.5 w-1.5 rounded-full bg-tealcare-500" aria-hidden="true" />
+            Sinkronisasi Otomatis E-Klaim Aktif
+          </span>
         </div>
         <div class="overflow-x-auto">
           <table class="min-w-full divide-y divide-slate-200 text-xs">
@@ -930,8 +1005,17 @@ async function submitWorkloadForm(): Promise<void> {
               >
                 <td class="px-4 py-2.5 font-mono font-bold text-slate-900">{{ row.kode_koder }}</td>
                 <td class="px-4 py-2.5">
-                  <span class="badge-pill bg-slate-100 text-[10px] font-semibold text-slate-700">
-                    {{ row.jenjang }}
+                  <span
+                    class="badge-pill inline-flex items-center gap-1.5 text-[10px] font-semibold"
+                    :class="jenjangBadgeClass(row.jenjang)"
+                    :title="jenjangBadgeTitle(row.jenjang)"
+                  >
+                    <span
+                      v-if="isAutoEklaimJenjang(row.jenjang)"
+                      class="h-1.5 w-1.5 rounded-full bg-tealcare-500"
+                      aria-hidden="true"
+                    />
+                    {{ formatJenjangLabel(row.jenjang) }}
                   </span>
                 </td>
                 <td class="px-4 py-2.5 text-right tabular-nums">{{ formatInteger(row.hari_kerja) }}</td>

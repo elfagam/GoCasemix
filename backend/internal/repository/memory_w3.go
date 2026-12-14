@@ -56,8 +56,7 @@ func recomputeReconciliationTotals(rec *ReconciliationRecord) {
 	rec.TotalDiajukan = diajukan
 	rec.TotalDisetujuiBA = disetujui
 	rec.TotalDibayar = dibayar
-	rec.SelisihBA = diajukan - disetujui
-	rec.Piutang = disetujui - dibayar
+	setReconciliationBalance(rec)
 }
 
 func cloneReconciliation(src ReconciliationRecord) ReconciliationRecord {
@@ -300,22 +299,128 @@ func (r *MemoryRepository) QueryD14Workloads(_ context.Context, filter Dashboard
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	out := make([]metrics.D14WorkloadInput, 0, len(r.coderWorkloads))
+	type d14Key struct {
+		tahun     int
+		bulan     int
+		kodeKoder string
+	}
+	type claimAgg struct {
+		berkasRI    int64
+		berkasRJ    int64
+		activeDates map[string]struct{}
+	}
+
+	claimMap := make(map[d14Key]*claimAgg)
+	for _, c := range r.claims {
+		koder := strings.TrimSpace(c.KodeKoder)
+		if koder == "" {
+			continue
+		}
+		tahun := c.TglPulang.UTC().Year()
+		bulan := int(c.TglPulang.UTC().Month())
+		if filter.Tahun > 0 && tahun != filter.Tahun {
+			continue
+		}
+		if filter.Bulan != nil && *filter.Bulan >= 1 && *filter.Bulan <= 12 && bulan != *filter.Bulan {
+			continue
+		}
+		k := d14Key{tahun: tahun, bulan: bulan, kodeKoder: koder}
+		agg, ok := claimMap[k]
+		if !ok {
+			agg = &claimAgg{activeDates: make(map[string]struct{})}
+			claimMap[k] = agg
+		}
+		switch c.JenisRawat {
+		case "RI":
+			agg.berkasRI++
+		case "RJ":
+			agg.berkasRJ++
+		}
+		activeDate := c.TglPulang.UTC().Format("2006-01-02")
+		if c.TglKirimKlaim != nil {
+			activeDate = c.TglKirimKlaim.UTC().Format("2006-01-02")
+		}
+		agg.activeDates[activeDate] = struct{}{}
+	}
+
+	manualMap := make(map[d14Key]CoderWorkloadRecord)
 	for _, w := range r.coderWorkloads {
 		if filter.Tahun > 0 && w.Tahun != filter.Tahun {
 			continue
 		}
-		if filter.Bulan != nil && w.Bulan != *filter.Bulan {
+		if filter.Bulan != nil && *filter.Bulan >= 1 && *filter.Bulan <= 12 && w.Bulan != *filter.Bulan {
 			continue
 		}
+		k := d14Key{tahun: w.Tahun, bulan: w.Bulan, kodeKoder: strings.TrimSpace(w.KodeKoder)}
+		manualMap[k] = w
+	}
+
+	keySet := make(map[d14Key]struct{}, len(claimMap)+len(manualMap))
+	for k := range claimMap {
+		keySet[k] = struct{}{}
+	}
+	for k := range manualMap {
+		keySet[k] = struct{}{}
+	}
+
+	keys := make([]d14Key, 0, len(keySet))
+	for k := range keySet {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].kodeKoder != keys[j].kodeKoder {
+			return keys[i].kodeKoder < keys[j].kodeKoder
+		}
+		if keys[i].tahun != keys[j].tahun {
+			return keys[i].tahun < keys[j].tahun
+		}
+		return keys[i].bulan < keys[j].bulan
+	})
+
+	out := make([]metrics.D14WorkloadInput, 0, len(keys))
+	for _, k := range keys {
+		m, hasManual := manualMap[k]
+		c, hasClaim := claimMap[k]
+
+		jenjang := "Koder E-Klaim"
+		if hasManual && strings.TrimSpace(m.Jenjang) != "" {
+			jenjang = strings.TrimSpace(m.Jenjang)
+		}
+
+		hariKerja := 1
+		if hasManual && m.HariKerja > 0 {
+			hariKerja = m.HariKerja
+		} else if hasClaim && len(c.activeDates) > 0 {
+			hariKerja = len(c.activeDates)
+		}
+
+		var berkasRI, berkasRJ int64
+		if hasManual && (m.BerkasRI > 0 || m.BerkasRJ > 0) {
+			berkasRI = int64(m.BerkasRI)
+			berkasRJ = int64(m.BerkasRJ)
+		} else if hasClaim {
+			berkasRI = c.berkasRI
+			berkasRJ = c.berkasRJ
+		} else if hasManual {
+			berkasRI = int64(m.BerkasRI)
+			berkasRJ = int64(m.BerkasRJ)
+		}
+
+		var pendingDijawab int64
+		var jamLembur float64
+		if hasManual {
+			pendingDijawab = int64(m.PendingDijawab)
+			jamLembur = m.JamLembur
+		}
+
 		out = append(out, metrics.D14WorkloadInput{
-			KodeKoder:      w.KodeKoder,
-			Jenjang:        w.Jenjang,
-			HariKerja:      w.HariKerja,
-			BerkasRI:       int64(w.BerkasRI),
-			BerkasRJ:       int64(w.BerkasRJ),
-			PendingDijawab: int64(w.PendingDijawab),
-			JamLembur:      w.JamLembur,
+			KodeKoder:      k.kodeKoder,
+			Jenjang:        jenjang,
+			HariKerja:      hariKerja,
+			BerkasRI:       berkasRI,
+			BerkasRJ:       berkasRJ,
+			PendingDijawab: pendingDijawab,
+			JamLembur:      jamLembur,
 		})
 	}
 	return out, nil
@@ -402,10 +507,12 @@ func (r *MemoryRepository) UpdateReconciliationDraft(_ context.Context, rec Reco
 			return ReconciliationRecord{}, ErrInvalidState
 		}
 
-		// Preserve existing nilai_dibayar per matching item ID so Casemix edits cannot overwrite Keuangan payments
-		existingPaid := make(map[int64]int64, len(existing.Items))
+		if _, err := validateDraftItems(existing.Items, rec, existing.TglBA); err != nil {
+			return ReconciliationRecord{}, err
+		}
+		existingItems := make(map[int64]ReconciliationItemRecord, len(existing.Items))
 		for _, oldIt := range existing.Items {
-			existingPaid[oldIt.ID] = oldIt.NilaiDibayar
+			existingItems[oldIt.ID] = oldIt
 		}
 
 		now := time.Now().UTC()
@@ -418,14 +525,14 @@ func (r *MemoryRepository) UpdateReconciliationDraft(_ context.Context, rec Reco
 		if len(rec.Items) > 0 {
 			newItems := make([]ReconciliationItemRecord, len(rec.Items))
 			for idx, it := range rec.Items {
-				if it.ID <= 0 {
+				if it.ID == 0 {
 					it.ID = r.nextID()
 					it.CreatedAt = now
 					it.NilaiDibayar = 0
-				} else if paid, ok := existingPaid[it.ID]; ok {
-					it.NilaiDibayar = paid
 				} else {
-					it.NilaiDibayar = 0
+					old := existingItems[it.ID]
+					it.NilaiDibayar = old.NilaiDibayar
+					it.CreatedAt = old.CreatedAt
 				}
 				it.ReconciliationID = existing.ID
 				it.UpdatedAt = now
@@ -691,6 +798,7 @@ func (r *MemoryRepository) ListClaimsForExport(_ context.Context, filter Dashboa
 			SMFCode:        c.SMFCode,
 			KelasRawat:     c.KelasRawat,
 			KodeDPJP:       c.KodeDPJP,
+			DPJPCodes:      c.DPJPCodes,
 			INACBGCode:     c.INACBGCode,
 			SeverityINACBG: c.SeverityINACBG,
 			TarifINACBG:    c.TarifINACBG,

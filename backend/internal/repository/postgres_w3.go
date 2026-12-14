@@ -118,28 +118,74 @@ func (r *PostgresRepository) QueryD13Findings(ctx context.Context, filter Dashbo
 }
 
 func (r *PostgresRepository) QueryD14Workloads(ctx context.Context, filter DashboardFilter) ([]metrics.D14WorkloadInput, error) {
-	var conds []string
+	var claimConds = []string{"NULLIF(TRIM(kode_koder), '') IS NOT NULL"}
+	var manualConds []string
 	var args []any
 	idx := 1
 	if filter.Tahun > 0 {
-		conds = append(conds, fmt.Sprintf("tahun = $%d", idx))
+		claimConds = append(claimConds, fmt.Sprintf("tahun_pulang = $%d", idx))
+		manualConds = append(manualConds, fmt.Sprintf("tahun = $%d", idx))
 		args = append(args, filter.Tahun)
 		idx++
 	}
 	if filter.Bulan != nil && *filter.Bulan >= 1 && *filter.Bulan <= 12 {
-		conds = append(conds, fmt.Sprintf("bulan = $%d", idx))
+		claimConds = append(claimConds, fmt.Sprintf("bulan_pulang = $%d", idx))
+		manualConds = append(manualConds, fmt.Sprintf("bulan = $%d", idx))
 		args = append(args, *filter.Bulan)
 		idx++
 	}
-	where := ""
-	if len(conds) > 0 {
-		where = " WHERE " + strings.Join(conds, " AND ")
+	claimWhere := " WHERE " + strings.Join(claimConds, " AND ")
+	manualWhere := ""
+	if len(manualConds) > 0 {
+		manualWhere = " WHERE " + strings.Join(manualConds, " AND ")
 	}
 
 	q := `
-		SELECT kode_koder, jenjang, hari_kerja, berkas_ri, berkas_rj, pending_dijawab, jam_lembur::FLOAT8
-		FROM coder_workload
-	` + where + ` ORDER BY kode_koder ASC`
+		WITH claim_agg AS (
+			SELECT
+				tahun_pulang AS tahun,
+				bulan_pulang AS bulan,
+				TRIM(kode_koder) AS kode_koder,
+				GREATEST(COUNT(DISTINCT COALESCE(tgl_kirim_klaim::date, tgl_pulang)), 1)::INT AS hari_kerja,
+				COUNT(*) FILTER (WHERE jenis_rawat = 'RI')::BIGINT AS berkas_ri,
+				COUNT(*) FILTER (WHERE jenis_rawat = 'RJ')::BIGINT AS berkas_rj
+			FROM claims
+			` + claimWhere + `
+			GROUP BY tahun_pulang, bulan_pulang, TRIM(kode_koder)
+		),
+		manual_agg AS (
+			SELECT
+				tahun,
+				bulan,
+				TRIM(kode_koder) AS kode_koder,
+				jenjang,
+				hari_kerja,
+				berkas_ri,
+				berkas_rj,
+				pending_dijawab,
+				jam_lembur
+			FROM coder_workload
+			` + manualWhere + `
+		)
+		SELECT
+			COALESCE(m.kode_koder, c.kode_koder) AS kode_koder,
+			COALESCE(NULLIF(TRIM(m.jenjang), ''), 'Koder E-Klaim') AS jenjang,
+			COALESCE(NULLIF(m.hari_kerja, 0), c.hari_kerja, 1) AS hari_kerja,
+			CASE
+				WHEN m.kode_koder IS NOT NULL AND (m.berkas_ri > 0 OR m.berkas_rj > 0) THEN m.berkas_ri::BIGINT
+				ELSE COALESCE(c.berkas_ri, m.berkas_ri, 0)::BIGINT
+			END AS berkas_ri,
+			CASE
+				WHEN m.kode_koder IS NOT NULL AND (m.berkas_ri > 0 OR m.berkas_rj > 0) THEN m.berkas_rj::BIGINT
+				ELSE COALESCE(c.berkas_rj, m.berkas_rj, 0)::BIGINT
+			END AS berkas_rj,
+			COALESCE(m.pending_dijawab, 0)::BIGINT AS pending_dijawab,
+			COALESCE(m.jam_lembur::FLOAT8, 0) AS jam_lembur
+		FROM manual_agg m
+		FULL OUTER JOIN claim_agg c
+			ON m.tahun = c.tahun AND m.bulan = c.bulan AND m.kode_koder = c.kode_koder
+		ORDER BY COALESCE(m.kode_koder, c.kode_koder) ASC, COALESCE(m.tahun, c.tahun) ASC, COALESCE(m.bulan, c.bulan) ASC
+	`
 
 	rows, err := r.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -211,8 +257,7 @@ func (r *PostgresRepository) scanReconciliationRow(row pgx.Row) (ReconciliationR
 	rec.TglBA = formatNullableDate(tglBA)
 	rec.TglBayar = formatNullableDate(tglBayar)
 	rec.TglJatuhTempo = formatNullableDate(tglDue)
-	rec.SelisihBA = rec.TotalDiajukan - rec.TotalDisetujuiBA
-	rec.Piutang = rec.TotalDisetujuiBA - rec.TotalDibayar
+	setReconciliationBalance(&rec)
 	return rec, nil
 }
 
@@ -255,8 +300,7 @@ func (r *PostgresRepository) ListReconciliations(ctx context.Context, tahun int)
 		rec.TglBA = formatNullableDate(tglBA)
 		rec.TglBayar = formatNullableDate(tglBayar)
 		rec.TglJatuhTempo = formatNullableDate(tglDue)
-		rec.SelisihBA = rec.TotalDiajukan - rec.TotalDisetujuiBA
-		rec.Piutang = rec.TotalDisetujuiBA - rec.TotalDibayar
+		setReconciliationBalance(&rec)
 		out = append(out, rec)
 	}
 	if err := rows.Err(); err != nil {
@@ -364,7 +408,8 @@ func (r *PostgresRepository) UpdateReconciliationDraft(ctx context.Context, rec 
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var curStatus string
-	err = tx.QueryRow(ctx, `SELECT status FROM reconciliations WHERE id = $1 FOR UPDATE`, rec.ID).Scan(&curStatus)
+	var currentBA *time.Time
+	err = tx.QueryRow(ctx, `SELECT status, tgl_ba FROM reconciliations WHERE id = $1 FOR UPDATE`, rec.ID).Scan(&curStatus, &currentBA)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ReconciliationRecord{}, ErrNotFound
 	}
@@ -373,6 +418,15 @@ func (r *PostgresRepository) UpdateReconciliationDraft(ctx context.Context, rec 
 	}
 	if curStatus != "DRAFT" {
 		return ReconciliationRecord{}, ErrInvalidState
+	}
+
+	existingItems, err := r.loadReconciliationItemsTx(ctx, tx, rec.ID)
+	if err != nil {
+		return ReconciliationRecord{}, err
+	}
+	removed, err := validateDraftItems(existingItems, rec, formatNullableDate(currentBA))
+	if err != nil {
+		return ReconciliationRecord{}, err
 	}
 
 	_, err = tx.Exec(ctx, `
@@ -384,30 +438,29 @@ func (r *PostgresRepository) UpdateReconciliationDraft(ctx context.Context, rec 
 		return ReconciliationRecord{}, err
 	}
 
-	if len(rec.Items) > 0 {
-		existingItems, err := r.loadReconciliationItemsTx(ctx, tx, rec.ID)
-		if err != nil {
+	if len(removed) > 0 {
+		if _, err := tx.Exec(ctx, `DELETE FROM reconciliation_items WHERE reconciliation_id = $1 AND id = ANY($2::bigint[])`, rec.ID, removed); err != nil {
 			return ReconciliationRecord{}, err
 		}
-		existingPaid := make(map[int64]int64, len(existingItems))
-		for _, it := range existingItems {
-			existingPaid[it.ID] = it.NilaiDibayar
-		}
-
-		if _, err := tx.Exec(ctx, `DELETE FROM reconciliation_items WHERE reconciliation_id = $1`, rec.ID); err != nil {
-			return ReconciliationRecord{}, err
-		}
-		for _, it := range rec.Items {
-			paid := existingPaid[it.ID]
+	}
+	for _, item := range rec.Items {
+		if item.ID == 0 {
 			_, err = tx.Exec(ctx, `
 				INSERT INTO reconciliation_items (
 					reconciliation_id, jenis_rawat, nomor_ba, jumlah_berkas,
-					nilai_diajukan, nilai_disetujui_ba, nilai_dibayar, penjelasan_selisih
-				) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			`, rec.ID, it.JenisRawat, it.NomorBA, it.JumlahBerkas, it.NilaiDiajukan, it.NilaiDisetujuiBA, paid, it.PenjelasanSelisih)
-			if err != nil {
-				return ReconciliationRecord{}, err
-			}
+					nilai_diajukan, nilai_disetujui_ba, penjelasan_selisih
+				) VALUES ($1, $2, $3, $4, $5, $6, $7)
+			`, rec.ID, item.JenisRawat, item.NomorBA, item.JumlahBerkas, item.NilaiDiajukan, item.NilaiDisetujuiBA, item.PenjelasanSelisih)
+		} else {
+			_, err = tx.Exec(ctx, `
+				UPDATE reconciliation_items
+				SET jenis_rawat = $3, nomor_ba = $4, jumlah_berkas = $5, nilai_diajukan = $6,
+				    nilai_disetujui_ba = $7, penjelasan_selisih = $8, updated_at = NOW()
+				WHERE id = $1 AND reconciliation_id = $2
+			`, item.ID, rec.ID, item.JenisRawat, item.NomorBA, item.JumlahBerkas, item.NilaiDiajukan, item.NilaiDisetujuiBA, item.PenjelasanSelisih)
+		}
+		if err != nil {
+			return ReconciliationRecord{}, err
 		}
 	}
 
@@ -766,7 +819,8 @@ func (r *PostgresRepository) ListClaimsForExport(ctx context.Context, filter Das
 	q := `
 		SELECT no_sep, tgl_pulang, jenis_rawat, smf_code, kelas_rawat, kode_dpjp,
 		       COALESCE(ina_cbg_code, ''), COALESCE(severity_inacbg, ''),
-		       tarif_inacbg, biaya_riil_rs, nilai_disetujui, status_klaim, los_hari
+		       tarif_inacbg, biaya_riil_rs, nilai_disetujui, status_klaim, los_hari,
+			       COALESCE(kode_dpjp_bpjs, ''), COALESCE(kode_dokter_khanza, ''), COALESCE(sumber_kode_dpjp, '')
 		FROM claims
 	` + where + ` ORDER BY no_sep ASC`
 
@@ -784,6 +838,7 @@ func (r *PostgresRepository) ListClaimsForExport(ctx context.Context, filter Das
 			&row.NoSEP, &tglPulang, &row.JenisRawat, &row.SMFCode, &row.KelasRawat, &row.KodeDPJP,
 			&row.INACBGCode, &row.SeverityINACBG,
 			&row.TarifINACBG, &row.BiayaRiilRS, &row.NilaiDisetujui, &row.StatusKlaim, &row.LOSHari,
+			&row.KodeDPJPBPJS, &row.KodeDokterKhanza, &row.SumberKodeDPJP,
 		); err != nil {
 			return nil, err
 		}
