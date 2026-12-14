@@ -364,11 +364,15 @@ func (r *MemoryRepository) QueryD04Claims(_ context.Context, filter DashboardFil
 		if c.TglKirimKlaim != nil || c.StatusKlaim != "BELUM_KIRIM" || !matchesClaimFilter(c, filter) {
 			continue
 		}
+		nominal := c.TarifINACBG
+		if nominal == 0 {
+			nominal = c.BiayaRiilRS
+		}
 		out = append(out, metrics.D04RawClaim{
 			SMFCode:     c.SMFCode,
 			TglPulang:   c.TglPulang,
 			Count:       1,
-			TarifINACBG: c.TarifINACBG,
+			TarifINACBG: nominal,
 		})
 	}
 	return out, nil

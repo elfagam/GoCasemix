@@ -193,7 +193,7 @@ func (r *PostgresRepository) QueryD04Claims(ctx context.Context, filter Dashboar
 	}
 	q := `
 		SELECT smf_code, tgl_pulang,
-		       COUNT(*), COALESCE(SUM(tarif_inacbg), 0)::BIGINT
+		       COUNT(*), COALESCE(SUM(COALESCE(NULLIF(tarif_inacbg, 0), biaya_riil_rs, 0)), 0)::BIGINT
 		FROM claims
 	` + where + `
 		AND tgl_kirim_klaim IS NULL AND status_klaim = 'BELUM_KIRIM'
