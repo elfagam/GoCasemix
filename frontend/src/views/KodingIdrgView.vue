@@ -294,6 +294,17 @@ watch(idrgSummary, (summary) => {
   }
 })
 
+const inlineIdrgCodeTrimmed = computed(() => parallelForm.idrg_code.trim())
+const isInlineIdrgUngroupable = computed(() => /^36\d{5}$/.test(inlineIdrgCodeTrimmed.value))
+const inlineIdrgUngroupableInfo = computed<IDRGUngroupableInfo | null>(() => {
+  if (!isInlineIdrgUngroupable.value) return null
+  return matchIDRGUngroupable(inlineIdrgCodeTrimmed.value, ungroupableCatalog.value)
+})
+
+watch(isInlineIdrgUngroupable, (isUg) => {
+  if (isUg) void ensureUngroupableCatalog()
+})
+
 const TOPUP_TYPE_LABELS: Record<string, string> = {
   special_procedure: 'Prosedur Khusus',
   special_prosthesis: 'Prostesis',
@@ -1922,7 +1933,28 @@ async function submitCreateParallel(status: IDRGParallelStatus): Promise<void> {
                 <label class="block font-semibold text-slate-700">
                   Kode iDRG
                   <input v-model="parallelForm.idrg_code" type="text" maxlength="32" autocomplete="off"
-                    class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs" />
+                    class="mt-1 w-full rounded-lg border px-3 py-2 font-mono text-xs"
+                    :class="isInlineIdrgUngroupable ? 'border-rose-400 bg-rose-50/40 text-rose-900' : 'border-slate-300'" />
+                  <div
+                    v-if="isInlineIdrgUngroupable"
+                    role="alert"
+                    class="mt-1.5 space-y-1 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-2 text-[11px] font-normal text-rose-950"
+                  >
+                    <p class="font-semibold text-rose-900">
+                      Peringatan: <span class="font-mono">{{ inlineIdrgCodeTrimmed }}</span> adalah kode Ungroupable iDRG
+                      <template v-if="inlineIdrgUngroupableInfo"> — {{ inlineIdrgUngroupableInfo.title }}</template>
+                    </p>
+                    <p v-if="inlineIdrgUngroupableInfo">{{ inlineIdrgUngroupableInfo.recommendation }}</p>
+                    <div v-if="inlineIdrgUngroupableInfo?.suggested_companion_codes?.length" class="flex flex-wrap gap-1 pt-0.5">
+                      <span
+                        v-for="chip in inlineIdrgUngroupableInfo.suggested_companion_codes"
+                        :key="chip"
+                        class="rounded border border-rose-300 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-800"
+                      >
+                        {{ chip }}
+                      </span>
+                    </div>
+                  </div>
                 </label>
                 <label class="block font-semibold text-slate-700">
                   Severity iDRG

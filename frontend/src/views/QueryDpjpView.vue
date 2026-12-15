@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import type { EChartsCoreOption } from 'echarts'
 import {
   AlertCircle,
@@ -15,17 +16,25 @@ import {
   X,
 } from 'lucide-vue-next'
 import BaseChart from '@/components/BaseChart.vue'
+import AssignDpjpDialog from '@/components/AssignDpjpDialog.vue'
+import { DPJP_RESPONSE_LABELS } from '@/lib/dpjpInbox'
+import ClaimSepField from '@/components/ClaimSepField.vue'
+import DpjpQueryEvidencePanel from '@/components/DpjpQueryEvidencePanel.vue'
 import DpjpQueryPrintModal from '@/components/DpjpQueryPrintModal.vue'
+import DpjpVerificationDialog from '@/components/DpjpVerificationDialog.vue'
+import DpjpWhatsAppDialog from '@/components/DpjpWhatsAppDialog.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import KpiCard from '@/components/KpiCard.vue'
 import NarrativeCard from '@/components/NarrativeCard.vue'
 import RiDocumentChecklistPanel from '@/components/RiDocumentChecklistPanel.vue'
+import { DPJP_VERIFICATION_LABELS } from '@/lib/dpjpVerification'
 import {
   ApiError,
   createDpjpQuery,
   fetchDocumentation,
   fetchDpjpQueriesDashboard,
   listDpjpQueries,
+  searchOperationalClaims,
   updateDpjpQuery,
 } from '@/lib/api'
 import {
@@ -46,6 +55,8 @@ import type {
   D12DocumentationData,
   DPJPQuery,
   DPJPQueryFormat,
+  DpjpEvidenceChoice,
+  OperationalClaimOption,
   KpiTargetStatus,
   NarrativePayload,
   RoleCode,
@@ -53,6 +64,8 @@ import type {
 
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const route = useRoute()
+const router = useRouter()
 
 const MUTATE_ROLES: ReadonlySet<RoleCode> = new Set([
   'KEPALA_PENJAMINAN',
@@ -74,12 +87,36 @@ const d12 = ref<D12DocumentationData | null>(null)
 const d08 = ref<D08Result | null>(null)
 const d08Narrative = ref<NarrativePayload | null>(null)
 const dpjpQueries = ref<DPJPQuery[]>([])
+type VerificationFilter = 'ALL' | 'WAITING' | 'VERIFIED' | 'CLARIFICATION'
+const verificationFilter = ref<VerificationFilter>('ALL')
+const verificationOptions = [
+  { value: 'ALL', label: 'Semua status telaah' },
+  { value: 'WAITING', label: 'Menunggu Verifikasi' },
+  { value: 'VERIFIED', label: 'Terverifikasi' },
+  { value: 'CLARIFICATION', label: 'Perlu Klarifikasi Lanjutan' },
+]
+
+const filteredQueries = computed(() => {
+  const filter = verificationFilter.value
+  if (filter === 'ALL') return dpjpQueries.value
+  return dpjpQueries.value.filter((row) => {
+    const outcome = row.latest_verification?.hasil
+    if (filter === 'WAITING') return Boolean(row.waktu_jawab && !outcome)
+    if (filter === 'CLARIFICATION') return outcome === 'PERLU_KLARIFIKASI'
+    return outcome === 'KOREKSI_TERVERIFIKASI' || outcome === 'ALASAN_TANPA_KOREKSI_DITERIMA'
+  })
+})
+const canVerifyQuery = computed(() => authStore.role === 'VERIFIKATOR')
 let latestLoad = 0
 
 // Modals state
 const showCreateModal = ref(false)
 const answeringQuery = ref<DPJPQuery | null>(null)
+const verifyingQuery = ref<DPJPQuery | null>(null)
+const followUpParent = ref<DPJPQuery | null>(null)
 const printingQuery = ref<DPJPQuery | null>(null)
+const assigningQuery = ref<DPJPQuery | null>(null)
+const whatsappQueryId = ref<number | null>(null)
 const submitting = ref(false)
 const formError = ref<string | null>(null)
 
@@ -92,11 +129,17 @@ const queryPeriodLabel = computed(() => {
   return `${bulan ? SHORT_MONTH_LABELS[bulan - 1] : 'Jan–Des'} ${tahun}`
 })
 
+const selectedClaim = ref<OperationalClaimOption | null>(null)
+const prefillSep = ref('')
+const createSep = computed(() => followUpParent.value?.no_sep ?? selectedClaim.value?.no_sep ?? (prefillSep.value || undefined))
+const createSmf = computed(() => followUpParent.value?.smf_code ?? selectedClaim.value?.smf_code)
+const createCareType = computed(() => followUpParent.value?.jenis_rawat ?? selectedClaim.value?.jenis_rawat)
+const showQueryEvidence = ref(false)
+const selectedQueryFacts = ref<DpjpEvidenceChoice[]>([])
+
 const createForm = reactive({
-  no_sep: '',
-  smf_code: '',
   kode_dpjp: '',
-  waktu_query: witaInputDateTime(),
+  waktu_query: '',
   format_query: 'FORMAT_A_TIDAK_SPESIFIK' as DPJPQueryFormat,
   fakta_klinis: '',
   isu: '',
@@ -105,22 +148,33 @@ const createForm = reactive({
 })
 
 const answerForm = reactive({
-  waktu_jawab: witaInputDateTime(),
+  waktu_jawab: '',
   kode_berubah: false,
   jawaban_dpjp: '',
 })
 
 const selectedFormatMeta = computed(() => getDpjpFormatMeta(createForm.format_query))
-
-const ethicsWarnings = computed(() =>
-  lintQueryNeutrality(createForm.isu, createForm.fakta_klinis, createForm.custom_opsi),
-)
-
+const selectedEvidenceIds = computed(() => selectedQueryFacts.value.map((evidence) => evidence.id))
 const starterIsuSet = new Set(DPJP_QUERY_FORMATS.map((f) => f.starterIsu))
 const starterFaktaSet = new Set(DPJP_QUERY_FORMATS.map((f) => f.starterFakta))
 
+const queryFacts = computed(() => {
+  const manual = createForm.fakta_klinis.trim()
+  const fromSimrs = selectedQueryFacts.value.map((evidence) => evidence.fact)
+  return [fromSimrs.length && starterFaktaSet.has(manual) ? '' : manual, ...fromSimrs].filter(Boolean).join('\n')
+})
+
+const ethicsWarnings = computed(() =>
+  lintQueryNeutrality(createForm.isu, queryFacts.value, createForm.custom_opsi),
+)
+
 function applyFormatTemplate(format: DPJPQueryFormat, force = false): void {
+  const previous = selectedFormatMeta.value
   createForm.format_query = format
+  if (previous?.code !== format) {
+    selectedQueryFacts.value = selectedQueryFacts.value.filter((evidence) => evidence.format === format)
+    createForm.etika_netral_confirmed = false
+  }
   const tpl = getDpjpFormatMeta(format)
   if (!tpl) return
 
@@ -128,11 +182,30 @@ function applyFormatTemplate(format: DPJPQueryFormat, force = false): void {
     createForm.isu = tpl.starterIsu
   }
   if (force || !createForm.fakta_klinis.trim() || starterFaktaSet.has(createForm.fakta_klinis.trim())) {
-    createForm.fakta_klinis = tpl.starterFakta
+    createForm.fakta_klinis = selectedQueryFacts.value.length ? '' : tpl.starterFakta
   }
   if (force || createForm.custom_opsi.length === 0) {
     createForm.custom_opsi = [...tpl.starterOpsi]
+  } else if (previous && previous.code !== tpl.code) {
+    createForm.custom_opsi = createForm.custom_opsi.map((option) => {
+      const index = previous.starterOpsi.indexOf(option.trim())
+      return tpl.starterOpsi[index] ?? option
+    })
   }
+}
+
+function useQueryEvidence(suggestion: DpjpEvidenceChoice): void {
+  if (selectedClaim.value?.jenis_rawat !== 'RI' || submitting.value || selectedEvidenceIds.value.includes(suggestion.id)) return
+  selectedQueryFacts.value.push(suggestion)
+  applyFormatTemplate(suggestion.format)
+  const examples = selectedFormatMeta.value?.starterOpsi ?? []
+  createForm.custom_opsi = createForm.custom_opsi.filter((option) => !examples.includes(option.trim()))
+  createForm.etika_netral_confirmed = false
+}
+
+function removeQueryEvidence(id: string): void {
+  selectedQueryFacts.value = selectedQueryFacts.value.filter((evidence) => evidence.id !== id)
+  createForm.etika_netral_confirmed = false
 }
 
 function addCustomOption(): void {
@@ -214,7 +287,17 @@ watch(
 
 onMounted(() => {
   void loadData()
+  void consumePrefillQuery()
 })
+
+watch(
+  () => route.query.new_query,
+  (val) => {
+    if (val === '1') {
+      void consumePrefillQuery()
+    }
+  },
+)
 
 // ---------------------------------------------------------------------------
 // D12 Computed (Preserved from Phase 1)
@@ -502,28 +585,83 @@ const d08BarOption = computed<EChartsCoreOption | null>(() => {
 // CRUD Handlers: Create & Answer DPJP Query
 // ---------------------------------------------------------------------------
 
-function openCreateModal(): void {
+function selectQueryClaim(claim: OperationalClaimOption | null): void {
+  if (claim?.no_sep !== selectedClaim.value?.no_sep) {
+    showQueryEvidence.value = false
+    selectedQueryFacts.value = []
+    createForm.etika_netral_confirmed = false
+  }
+  selectedClaim.value = claim
+  const code = claim?.kode_dpjp.trim() ?? ''
+  createForm.kode_dpjp = code.toUpperCase() === 'UNKNOWN' ? '' : code
   formError.value = null
-  createForm.no_sep = ''
-  createForm.smf_code = authStore.isSmfLocked
-    ? authStore.lockedSmfCode
-    : appStore.filters.smf_code || appStore.smfOptions[0]?.value || 'PENYAKIT_DALAM'
-  createForm.kode_dpjp = ''
-  createForm.waktu_query = witaInputDateTime()
+}
+
+function openCreateModal(parent?: DPJPQuery): void {
+  prefillSep.value = ''
+  selectQueryClaim(null)
+  followUpParent.value = parent ?? null
+  if (parent) createForm.kode_dpjp = parent.kode_dpjp
+  createForm.waktu_query = ''
   createForm.etika_netral_confirmed = false
   applyFormatTemplate('FORMAT_A_TIDAK_SPESIFIK', true)
   showCreateModal.value = true
 }
 
+function queryParamSingle(raw: unknown): string {
+  if (Array.isArray(raw)) return typeof raw[0] === 'string' ? raw[0].trim() : ''
+  return typeof raw === 'string' ? raw.trim() : ''
+}
+
+function mapPrefillFormat(raw: string): DPJPQueryFormat {
+  const upper = raw.toUpperCase()
+  if (upper === 'B' || upper === 'FORMAT_B_TEMUAN_TANPA_DIAGNOSIS') {
+    return 'FORMAT_B_TEMUAN_TANPA_DIAGNOSIS'
+  }
+  if (upper === 'C' || upper === 'FORMAT_C_BERTENTANGAN') {
+    return 'FORMAT_C_BERTENTANGAN'
+  }
+  return 'FORMAT_A_TIDAK_SPESIFIK'
+}
+
+async function consumePrefillQuery(): Promise<void> {
+  if (queryParamSingle(route.query.new_query) !== '1' || !canMutateQuery.value) return
+  const noSep = queryParamSingle(route.query.no_sep)
+  const format = mapPrefillFormat(queryParamSingle(route.query.format))
+  const fakta = queryParamSingle(route.query.fakta).slice(0, 1000)
+
+  openCreateModal()
+  applyFormatTemplate(format, true)
+  if (fakta) {
+    createForm.fakta_klinis = fakta
+  }
+  createForm.etika_netral_confirmed = false
+
+  if (noSep) {
+    prefillSep.value = noSep
+    const ctrl = new AbortController()
+    try {
+      const options = await searchOperationalClaims(noSep, ctrl.signal)
+      const matched = options.find((item) => item.no_sep === noSep)
+      if (matched) selectQueryClaim(matched)
+    } catch {
+      // keep prefillSep populated so ClaimSepField allows manual re-selection
+    }
+  }
+
+  const nextQuery = { ...route.query }
+  delete nextQuery.new_query
+  delete nextQuery.no_sep
+  delete nextQuery.format
+  delete nextQuery.fakta
+  void router.replace({ query: nextQuery })
+}
+
 async function submitCreateQuery(): Promise<void> {
   formError.value = null
-  if (
-    !createForm.no_sep.trim() ||
-    !createForm.smf_code ||
-    !createForm.kode_dpjp.trim() ||
-    !createForm.isu.trim()
-  ) {
-    formError.value = 'No. SEP, SMF, Kode DPJP, dan isu klarifikasi wajib diisi.'
+  const noSep = createSep.value
+  if (!noSep || !createForm.kode_dpjp.trim() || !createForm.waktu_query || !createForm.isu.trim()) {
+    formError.value = 'Pilih SEP, lalu lengkapi kode DPJP, waktu kirim, dan isu klarifikasi.'
     return
   }
   if (!createForm.etika_netral_confirmed) {
@@ -534,13 +672,13 @@ async function submitCreateQuery(): Promise<void> {
   submitting.value = true
   try {
     const created = await createDpjpQuery({
-      no_sep: createForm.no_sep.trim(),
-      smf_code: createForm.smf_code,
+      no_sep: noSep,
+      parent_query_id: followUpParent.value?.id,
       kode_dpjp: createForm.kode_dpjp.trim().toUpperCase(),
       waktu_query: toIsoTimestamp(createForm.waktu_query),
       isu: createForm.isu.trim(),
       format_query: createForm.format_query,
-      fakta_klinis: createForm.fakta_klinis.trim() || null,
+      fakta_klinis: queryFacts.value || null,
       opsi_jawaban: ensureLockedNeutralOptions(createForm.custom_opsi),
       etika_netral_confirmed: createForm.etika_netral_confirmed,
     })
@@ -559,10 +697,24 @@ async function submitCreateQuery(): Promise<void> {
   }
 }
 
+async function handleDPJPAssigned(): Promise<void> {
+  assigningQuery.value = null
+  feedbackMessage.value = 'Query tersedia di kotak masuk akun DPJP yang ditugaskan.'
+  await loadData()
+}
+
+function handleWhatsAppSent(sentAt: string): void {
+  const row = dpjpQueries.value.find((query) => query.id === whatsappQueryId.value)
+  if (row) row.dpjp_sent_at = sentAt
+  whatsappQueryId.value = null
+  feedbackMessage.value = 'Konfirmasi pengiriman WhatsApp telah dicatat.'
+  void loadData()
+}
+
 function openAnswerModal(row: DPJPQuery): void {
   formError.value = null
   answeringQuery.value = row
-  answerForm.waktu_jawab = witaInputDateTime()
+  answerForm.waktu_jawab = row.waktu_jawab ? witaInputDateTime(new Date(row.waktu_jawab)) : ''
   answerForm.kode_berubah = Boolean(row.kode_berubah)
   answerForm.jawaban_dpjp = row.jawaban_dpjp ?? ''
 }
@@ -570,15 +722,31 @@ function openAnswerModal(row: DPJPQuery): void {
 async function submitAnswerQuery(): Promise<void> {
   if (!answeringQuery.value) return
   formError.value = null
+  const codeOnly = Boolean(answeringQuery.value.dpjp_user_id || answeringQuery.value.latest_verification)
+  if (!codeOnly && !answerForm.waktu_jawab) {
+    formError.value = 'Isi waktu DPJP menjawab sesuai kejadian.'
+    return
+  }
   submitting.value = true
   try {
-    await updateDpjpQuery(answeringQuery.value.id, {
-      waktu_jawab: toIsoTimestamp(answerForm.waktu_jawab),
-      kode_berubah: answerForm.kode_berubah,
-      jawaban_dpjp: answerForm.jawaban_dpjp.trim() || null,
-    })
+    const queryId = answeringQuery.value.id
+    if (codeOnly) {
+      await updateDpjpQuery(queryId, { kode_berubah: answerForm.kode_berubah })
+    } else {
+      const savedTime = answeringQuery.value.waktu_jawab
+      const answerTime = savedTime && answerForm.waktu_jawab === witaInputDateTime(new Date(savedTime))
+        ? savedTime
+        : toIsoTimestamp(answerForm.waktu_jawab)
+      await updateDpjpQuery(queryId, {
+        waktu_jawab: answerTime,
+        kode_berubah: answerForm.kode_berubah,
+        jawaban_dpjp: answerForm.jawaban_dpjp.trim() || null,
+      })
+    }
     answeringQuery.value = null
-    feedbackMessage.value = 'Respons DPJP berhasil dicatat dan durasi SLA diperbarui.'
+    feedbackMessage.value = codeOnly
+      ? 'Dampak pembaruan kode sudah dicatat.'
+      : 'Respons DPJP berhasil dicatat dan durasi SLA diperbarui.'
     await loadData()
   } catch (err) {
     formError.value =
@@ -781,6 +949,13 @@ async function submitAnswerQuery(): Promise<void> {
         </button>
       </div>
 
+      <div class="flex flex-wrap items-center gap-2 border-b border-slate-100 px-5 py-2.5 text-xs">
+        <label for="dpjp-verification-filter" class="font-semibold text-slate-700">Status telaah</label>
+        <select id="dpjp-verification-filter" v-model="verificationFilter" class="rounded-md border border-slate-300 bg-white px-2 py-1.5">
+          <option v-for="option in verificationOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+        </select>
+        <span class="text-slate-500">{{ formatInteger(filteredQueries.length) }} query</span>
+      </div>
       <div class="overflow-x-auto">
         <table class="min-w-full divide-y divide-slate-200 text-xs">
           <thead class="bg-slate-50 text-left font-semibold uppercase tracking-wide text-slate-500">
@@ -791,6 +966,7 @@ async function submitAnswerQuery(): Promise<void> {
               <th class="px-4 py-3">Isu Klarifikasi</th>
               <th class="px-4 py-3">Waktu Query (WITA)</th>
               <th class="px-4 py-3">Waktu Jawab (WITA)</th>
+              <th class="px-4 py-3">Telaah Casemix</th>
               <th class="px-4 py-3 text-right">Durasi (Jam)</th>
               <th class="px-4 py-3 text-center">Kode Berubah</th>
               <th class="no-print px-4 py-3 text-right">Aksi</th>
@@ -798,16 +974,16 @@ async function submitAnswerQuery(): Promise<void> {
           </thead>
           <tbody class="divide-y divide-slate-100 bg-white text-slate-700">
             <tr v-if="listLoading && dpjpQueries.length === 0">
-              <td colspan="9" class="px-4 py-6 text-center text-slate-500">
+              <td colspan="10" class="px-4 py-6 text-center text-slate-500">
                 Memuat register Query DPJP...
               </td>
             </tr>
-            <tr v-else-if="dpjpQueries.length === 0">
-              <td colspan="9" class="px-4 py-6 text-center text-slate-500">
+            <tr v-else-if="filteredQueries.length === 0">
+              <td colspan="10" class="px-4 py-6 text-center text-slate-500">
                 Belum ada catatan Query DPJP untuk filter ini.
               </td>
             </tr>
-            <tr v-for="row in dpjpQueries" :key="row.id" class="hover:bg-slate-50/70">
+            <tr v-for="row in filteredQueries" :key="row.id" class="hover:bg-slate-50/70">
               <td class="px-4 py-2.5 font-mono text-[11px] font-semibold text-slate-900">
                 {{ row.no_sep }}
               </td>
@@ -833,6 +1009,8 @@ async function submitAnswerQuery(): Promise<void> {
               </td>
               <td class="max-w-xs px-4 py-2.5">
                 <div class="font-medium text-slate-800">{{ row.isu }}</div>
+                <p v-if="row.parent_query_id" class="mt-1 text-[10px] text-slate-500">Lanjutan query #{{ row.parent_query_id }}</p>
+                <p v-if="row.follow_up_query_id" class="mt-1 text-[10px] text-slate-500">Query lanjutan #{{ row.follow_up_query_id }}</p>
                 <div
                   v-if="row.jawaban_dpjp"
                   class="mt-1 line-clamp-2 text-[10px] text-emerald-700"
@@ -849,6 +1027,16 @@ async function submitAnswerQuery(): Promise<void> {
                 <span v-else class="badge-pill bg-amber-50 text-[10px] font-semibold text-amber-800">
                   MENUNGGU
                 </span>
+              </td>
+              <td class="px-4 py-2.5 text-[11px]">
+                <template v-if="row.latest_verification">
+                  <span class="font-semibold" :class="row.latest_verification.hasil === 'PERLU_KLARIFIKASI' ? 'text-amber-800' : 'text-emerald-800'">
+                    {{ DPJP_VERIFICATION_LABELS[row.latest_verification.hasil] }}
+                  </span>
+                  <span class="block text-slate-600">{{ formatWitaDateTime(row.latest_verification.waktu_verifikasi) }} WITA</span>
+                </template>
+                <span v-else-if="row.waktu_jawab" class="font-semibold text-amber-800">Menunggu Verifikasi</span>
+                <span v-else class="text-slate-500">Menunggu Respons</span>
               </td>
               <td
                 class="px-4 py-2.5 text-right font-semibold tabular-nums"
@@ -876,7 +1064,31 @@ async function submitAnswerQuery(): Promise<void> {
                 <span v-else class="text-slate-400">—</span>
               </td>
               <td class="no-print px-4 py-2.5 text-right">
+                <p v-if="row.dpjp_user_id" class="mb-1 text-[11px] text-slate-700">
+                  DPJP {{ row.dpjp_khanza_code }}
+                </p>
+                <ul v-if="row.dpjp_user_id" class="mb-1 space-y-0.5 text-[11px] text-slate-600">
+                  <li>WhatsApp {{ row.dpjp_sent_at ? 'dicatat ' + formatWitaDateTime(row.dpjp_sent_at) : 'belum dicatat' }}</li>
+                  <li>{{ row.dpjp_opened_at ? 'Dibuka ' + formatWitaDateTime(row.dpjp_opened_at) : 'Belum dibuka' }}</li>
+                  <li v-if="row.dpjp_response">{{ DPJP_RESPONSE_LABELS[row.dpjp_response] }}</li>
+                </ul>
                 <div class="inline-flex flex-wrap items-center justify-end gap-1.5">
+                  <button
+                    v-if="canMutateQuery && !row.waktu_jawab && !row.dpjp_opened_at"
+                    type="button"
+                    class="rounded-md border border-clinical-300 bg-white px-2 py-1 text-[11px] font-semibold text-clinical-700 hover:bg-clinical-50"
+                    @click="assigningQuery = row"
+                  >
+                    {{ row.dpjp_user_id ? 'Ubah Penugasan' : 'Tugaskan DPJP' }}
+                  </button>
+                  <button
+                    v-if="canMutateQuery && row.dpjp_user_id && !row.dpjp_sent_at"
+                    type="button"
+                    class="rounded-md border border-emerald-300 bg-white px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50"
+                    @click="whatsappQueryId = row.id"
+                  >
+                    Kirim via WhatsApp
+                  </button>
                   <button
                     type="button"
                     class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
@@ -887,12 +1099,28 @@ async function submitAnswerQuery(): Promise<void> {
                     <span>Cetak / Salin RME</span>
                   </button>
                   <button
-                    v-if="canMutateQuery"
+                    v-if="canMutateQuery && (!row.dpjp_user_id || row.dpjp_response)"
                     type="button"
                     class="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-clinical-700 hover:bg-clinical-50"
                     @click="openAnswerModal(row)"
                   >
-                    {{ row.waktu_jawab ? 'Ubah Jawab' : 'Catat Jawab' }}
+                    {{ row.dpjp_response || row.latest_verification ? 'Catat Dampak Kode' : row.waktu_jawab ? 'Ubah Jawab' : 'Catat Jawab' }}
+                  </button>
+                  <button
+                    v-if="row.waktu_jawab"
+                    type="button"
+                    class="rounded-md border border-clinical-300 bg-white px-2 py-1 text-[11px] font-semibold text-clinical-700 hover:bg-clinical-50"
+                    @click="verifyingQuery = row"
+                  >
+                    {{ canVerifyQuery && (!row.latest_verification || row.latest_verification.hasil === 'PERLU_KLARIFIKASI') ? 'Verifikasi Tindak Lanjut' : 'Lihat Telaah' }}
+                  </button>
+                  <button
+                    v-if="canMutateQuery && row.latest_verification?.hasil === 'PERLU_KLARIFIKASI' && !row.follow_up_query_id"
+                    type="button"
+                    class="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                    @click="openCreateModal(row)"
+                  >
+                    Buat Query Lanjutan
                   </button>
                 </div>
               </td>
@@ -1053,11 +1281,11 @@ async function submitAnswerQuery(): Promise<void> {
     </section>
 
     <!-- =================================================================== -->
-    <!-- BAGIAN 3: MODUL D — DAFTAR PERIKSA KELENGKAPAN BERKAS RI (BONUS 4)  -->
+    <!-- BAGIAN 3: MODUL D — DAFTAR PERIKSA KELENGKAPAN BERKAS RI -->
     <!-- =================================================================== -->
     <RiDocumentChecklistPanel />
 
-    <!-- Modal: Create DPJP Query (Bonus 1 Format A/B/C + Guardrail Etika Netral) -->
+    <!-- Modal Query DPJP dengan Format A/B/C -->
     <div
       v-if="showCreateModal"
       class="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
@@ -1081,11 +1309,14 @@ async function submitAnswerQuery(): Promise<void> {
           <div v-if="formError" class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700">
             {{ formError }}
           </div>
+          <p v-if="followUpParent" class="rounded-md bg-clinical-50 px-3 py-2 font-semibold text-clinical-800">
+            Klarifikasi lanjutan untuk query #{{ followUpParent.id }} · SEP {{ followUpParent.no_sep }}
+          </p>
 
           <!-- Format A / B / C Selector Pills -->
           <div>
             <div class="flex items-center justify-between gap-2">
-              <label class="block font-semibold text-slate-700">Template Format Query (Bonus 1)</label>
+              <label class="block font-semibold text-slate-700">Template Format Query</label>
               <button
                 type="button"
                 class="text-[11px] font-semibold text-clinical-700 hover:underline"
@@ -1119,28 +1350,16 @@ async function submitAnswerQuery(): Promise<void> {
 
           <!-- Metadata Grid -->
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <ClaimSepField v-if="!followUpParent" id="query-dpjp-sep" :existing-sep="prefillSep || undefined" :disabled="submitting" @select="selectQueryClaim" />
             <div>
-              <label class="block font-semibold text-slate-700">No. SEP *</label>
+              <label for="query-dpjp-smf" class="block font-semibold text-slate-700">SMF dari SEP</label>
               <input
-                v-model="createForm.no_sep"
-                type="text"
-                required
-                placeholder="1801R001..."
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+                id="query-dpjp-smf"
+                :value="createSmf ? formatSmfLabel(createSmf) : ''"
+                readonly
+                placeholder="Terisi setelah SEP dipilih"
+                class="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs"
               />
-            </div>
-            <div>
-              <label class="block font-semibold text-slate-700">SMF *</label>
-              <select
-                v-model="createForm.smf_code"
-                required
-                :disabled="authStore.isSmfLocked"
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              >
-                <option v-for="smf in appStore.smfOptions" :key="smf.value" :value="smf.value">
-                  {{ smf.label }}
-                </option>
-              </select>
             </div>
             <div>
               <label class="block font-semibold text-slate-700">Kode DPJP *</label>
@@ -1148,7 +1367,8 @@ async function submitAnswerQuery(): Promise<void> {
                 v-model="createForm.kode_dpjp"
                 type="text"
                 required
-                placeholder="DPJP-PD-01"
+                :disabled="!createSep || submitting"
+                placeholder="Isi kode DPJP tujuan"
                 class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
               />
             </div>
@@ -1160,7 +1380,31 @@ async function submitAnswerQuery(): Promise<void> {
                 required
                 class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
+              <button type="button" :disabled="submitting" class="mt-1 text-[11px] font-semibold text-clinical-700 hover:underline" @click="createForm.waktu_query = witaInputDateTime()">
+                Gunakan waktu sekarang
+              </button>
             </div>
+          </div>
+
+          <div v-if="createCareType === 'RI' && createSep">
+            <button
+              type="button"
+              :disabled="submitting"
+              :aria-expanded="showQueryEvidence"
+              :aria-controls="showQueryEvidence ? 'query-dpjp-evidence' : undefined"
+              class="rounded-md border border-clinical-300 px-3 py-1.5 font-semibold text-clinical-700 hover:bg-clinical-50 disabled:opacity-60"
+              @click="showQueryEvidence = !showQueryEvidence"
+            >
+              {{ showQueryEvidence ? 'Tutup hasil pemeriksaan' : 'Periksa bukti SIMRS' }}
+            </button>
+            <DpjpQueryEvidencePanel
+              v-if="showQueryEvidence"
+              :key="createSep"
+              :no-sep="createSep"
+              :selected-ids="selectedEvidenceIds"
+              :disabled="submitting"
+              @use="useQueryEvidence"
+            />
           </div>
 
           <!-- Fakta Klinis Objektif -->
@@ -1174,6 +1418,20 @@ async function submitAnswerQuery(): Promise<void> {
               placeholder="Tuliskan temuan objektif dari resume, CPPT, hasil lab/radiologi, atau terapi..."
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
             />
+            <ul v-if="selectedQueryFacts.length" class="mt-2 space-y-1.5" aria-label="Fakta dari SIMRS yang akan disimpan">
+              <li v-for="(evidence, index) in selectedQueryFacts" :key="evidence.id" class="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700">
+                <span class="whitespace-pre-line">{{ evidence.fact }}</span>
+                <button
+                  type="button"
+                  :disabled="submitting"
+                  :aria-label="`Hapus fakta ${index + 1}`"
+                  class="shrink-0 rounded p-1 text-slate-600 hover:bg-slate-200"
+                  @click="removeQueryEvidence(evidence.id)"
+                >
+                  <X class="h-3.5 w-3.5" />
+                </button>
+              </li>
+            </ul>
           </div>
 
           <!-- Pertanyaan / Isu Klarifikasi Netral -->
@@ -1311,7 +1569,7 @@ async function submitAnswerQuery(): Promise<void> {
               </button>
               <button
                 type="submit"
-                :disabled="submitting || !createForm.etika_netral_confirmed"
+                :disabled="submitting || !selectedClaim || !createForm.etika_netral_confirmed"
                 class="rounded-lg bg-clinical-600 px-4 py-2 font-semibold text-white hover:bg-clinical-700 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {{ submitting ? 'Menyimpan...' : 'Simpan Query' }}
@@ -1330,7 +1588,7 @@ async function submitAnswerQuery(): Promise<void> {
       <div class="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl">
         <div class="flex items-center justify-between border-b border-slate-200 pb-3">
           <h3 class="text-sm font-bold text-slate-900">
-            Catat Jawaban DPJP · <span class="font-mono">{{ answeringQuery.no_sep }}</span>
+            {{ answeringQuery.dpjp_response || answeringQuery.latest_verification ? 'Catat Dampak Kode' : 'Catat Jawaban DPJP' }} · <span class="font-mono">{{ answeringQuery.no_sep }}</span>
           </h3>
           <button type="button" class="text-slate-400 hover:text-slate-700" @click="answeringQuery = null">
             <X class="h-4 w-4" />
@@ -1357,16 +1615,20 @@ async function submitAnswerQuery(): Promise<void> {
             </div>
             <div><strong>Isu:</strong> {{ answeringQuery.isu }}</div>
           </div>
-          <div>
-            <label class="block font-semibold text-slate-700">Waktu Jawab DPJP (WITA) *</label>
+          <div v-if="!answeringQuery.dpjp_user_id && !answeringQuery.latest_verification">
+            <label for="answer-dpjp-time" class="block font-semibold text-slate-700">Waktu Jawab DPJP (WITA) *</label>
             <input
+              id="answer-dpjp-time"
               v-model="answerForm.waktu_jawab"
               type="datetime-local"
               required
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
             />
+            <button type="button" :disabled="submitting" class="mt-1 text-[11px] font-semibold text-clinical-700 hover:underline" @click="answerForm.waktu_jawab = witaInputDateTime()">
+              Gunakan waktu sekarang
+            </button>
           </div>
-          <div>
+          <div v-if="!answeringQuery.dpjp_user_id && !answeringQuery.latest_verification">
             <label class="block font-semibold text-slate-700">
               Ringkasan Jawaban Klinis DPJP (Tanpa PII)
             </label>
@@ -1398,12 +1660,37 @@ async function submitAnswerQuery(): Promise<void> {
               :disabled="submitting"
               class="rounded-lg bg-clinical-600 px-4 py-2 font-semibold text-white hover:bg-clinical-700 disabled:opacity-60"
             >
-              {{ submitting ? 'Menyimpan...' : 'Simpan Jawaban' }}
+              {{ submitting ? 'Menyimpan...' : answeringQuery.dpjp_response || answeringQuery.latest_verification ? 'Simpan Dampak Kode' : 'Simpan Jawaban' }}
             </button>
           </div>
         </form>
       </div>
     </div>
+
+    <DpjpVerificationDialog
+      v-if="verifyingQuery"
+      :key="verifyingQuery.id"
+      :query="verifyingQuery"
+      :can-verify="canVerifyQuery"
+      :can-read-resume="canMutateQuery"
+      @close="verifyingQuery = null"
+      @saved="loadData()"
+    />
+
+    <AssignDpjpDialog
+      v-if="assigningQuery"
+      :key="assigningQuery.id"
+      :query="assigningQuery"
+      @close="assigningQuery = null"
+      @assigned="handleDPJPAssigned"
+    />
+    <DpjpWhatsAppDialog
+      v-if="whatsappQueryId !== null"
+      :key="whatsappQueryId"
+      :query-id="whatsappQueryId"
+      @close="whatsappQueryId = null"
+      @sent="handleWhatsAppSent"
+    />
 
     <!-- Modal: Print / Copy Lembar Query DPJP (FRM-003 Zero-PII) -->
     <DpjpQueryPrintModal :query="printingQuery" @close="printingQuery = null" />

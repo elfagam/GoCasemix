@@ -135,17 +135,17 @@ flowchart LR
 
 **Objective**: Menutup alur kerja koder end-to-end dengan (a) prefill 1-klik Query DPJP netral FRM-003, (b) auto-hint ringan pada butir 1, 5, 6, 8 di `SelfAuditPreSubmitPanel.vue`, dan (c) validasi inline `idrg_code` berpola `36xxxxx` di Modal Koding Paralel.
 
-- [ ] **3.1 Jembatan 1-Klik ke Modal FRM-003 (`QueryDpjpView.vue`, `CodingCheckPanel.vue`, `CodingResumeAnalysisPanel.vue`)**:
+- [x] **3.1 Jembatan 1-Klik ke Modal FRM-003 (`QueryDpjpView.vue`, `CodingCheckPanel.vue`, `CodingResumeAnalysisPanel.vue`)**:
   - Dari `CodingCheckPanel.vue` (aksi `CREATE_DPJP_QUERY`) dan `CodingResumeAnalysisPanel.vue` (tombol *"Buat Query DPJP"* saat ada ketidaksesuaian resume vs E-Klaim): navigasi ke `/query-dpjp?new_query=1&no_sep=<SEP>&format=<B|C>&fakta=<ringkasan_klinis_netral>`.
   - Di `QueryDpjpView.vue`: baca `route.query` saat mount/watch (`new_query === '1'`), buka modal FRM-003, prefill `no_sep`, format, dan fakta klinis (Zero-PII), jalankan **`lintQueryNeutrality`** secara otomatis, dan bersihkan query URL (`router.replace`) setelah modal terbuka.
-- [ ] **3.2 Auto-Hint Ringan pada `SelfAuditPreSubmitPanel.vue` (Butir 1, 5, 6, 8)**:
+- [x] **3.2 Auto-Hint Ringan pada `SelfAuditPreSubmitPanel.vue` (Butir 1, 5, 6, 8)**:
   - Ikuti pola auto-hint non-destruktif yang sudah ada pada butir 4 (`cek_spesifik_query`) & butir 7 (`cek_berkas_lengkap`):
     - **Butir 1 (`cek_du_konsisten`)**: tampilkan badge hint jika diagnosis utama dari E-Klaim kosong/ungroupable/berakhir `.9`.
     - **Butir 5 (`cek_kamus_im_benar`)**: tampilkan badge hint jika ada sinyal audit klinis 5.10.x (`AUDIT_TB_SITB`, `im = 1` drift) pada SEP terpilih.
     - **Butir 6 (`cek_prosedur_sesuai`)**: tampilkan badge hint jika ada prosedur iDRG dengan `+N`/`#` atau saran pendamping prosedur 5.10.x.
     - **Butir 8 (`cek_grouper_wajar`)**: tampilkan badge hint jika hasil iDRG `UNGROUPABLE` (`36xxxxx`) atau INA-CBG `X*`.
   - Auto-hint **tidak** mengunci jawaban koder (tetap non-punitif dan dapat dipilih `YA`/`TIDAK`/`NA`).
-- [ ] **3.3 Inline Check `idrg_code` (`36xxxxx`) pada Modal Koding Paralel (`KodingIdrgView.vue`)**:
+- [x] **3.3 Inline Check `idrg_code` (`36xxxxx`) pada Modal Koding Paralel (`KodingIdrgView.vue`)**:
   - Saat koder mengetik atau mem-paste kode `36[0-9]{5}` ke input `parallelForm.idrg_code` di Modal Koding Paralel: tampilkan peringatan inline langsung di bawah input menggunakan katalog 17 kode resmi (`fetchIDRGUngroupables()`), menampilkan judul resmi + rekomendasi kode pendamping sehingga koder tidak salah menyimpan kode ungroupable sebagai hasil `READY`.
 
 ---

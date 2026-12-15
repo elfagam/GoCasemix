@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { EChartsCoreOption } from 'echarts'
 import {
   AlertCircle,
@@ -16,18 +16,31 @@ import {
   X,
 } from 'lucide-vue-next'
 import BaseChart from '@/components/BaseChart.vue'
+import ClaimSepField from '@/components/ClaimSepField.vue'
+import SelfAuditDpjpPanel from '@/components/SelfAuditDpjpPanel.vue'
+import SelfAuditEvidenceDrawer from '@/components/SelfAuditEvidenceDrawer.vue'
 import XlsxImportModal from '@/components/XlsxImportModal.vue'
 import {
   ApiError,
   createSelfAudit,
   downloadSelfAuditsTemplateXlsx,
   exportSelfAuditsXlsx,
+  fetchIdrgParallelDetail,
   fetchSelfAuditSummary,
+  getRIChecklist,
+  hasDpjpAnswer,
   importSelfAuditsXlsx,
+  listDpjpQueries,
   listSelfAudits,
-  searchPendingClaims,
+  RI_CHECKLIST_ITEM_LABELS,
+  searchOperationalClaims,
   updateSelfAudit,
 } from '@/lib/api'
+import {
+  parseProcedureToken,
+  readDiagnosisSlots,
+  splitCodingCodes,
+} from '@/lib/codingResume'
 import {
   formatDecimal,
   formatInteger,
@@ -39,7 +52,10 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import type {
   CodingSelfAudit,
-  PendingClaimOption,
+  DPJPQuery,
+  IDRGParallelDetail,
+  OperationalClaimOption,
+  RIDocumentChecklist,
   RoleCode,
   SelfAuditAnswer,
   SelfAuditCheckKey,
@@ -167,30 +183,167 @@ const showImportModal = ref(false)
 const editingRecord = ref<CodingSelfAudit | null>(null)
 const submitting = ref(false)
 const formError = ref<string | null>(null)
-const statusManuallyTouched = ref(false)
+const selectedClaim = ref<OperationalClaimOption | null>(null)
+const auditSep = computed(() => editingRecord.value?.no_sep ?? selectedClaim.value?.no_sep ?? '')
+const evidencePanel = ref<'dpjp' | 'ri' | null>(null)
+const dpjpEvidenceId = ref<number | null>(null)
+const dpjpEvidence = ref<{ status: 'idle' | 'loading' | 'failed' | 'loaded'; items: DPJPQuery[] }>({ status: 'idle', items: [] })
+const riEvidence = ref<
+  | { status: 'idle' | 'loading' | 'failed' | 'unavailable' | 'outpatient' | 'missing' }
+  | { status: 'loaded'; record: RIDocumentChecklist }
+>({ status: 'idle' })
+const codingEvidence = ref<IDRGParallelDetail | null>(null)
+let dpjpRequest: AbortController | undefined
+let riRequest: AbortController | undefined
+let codingRequest: AbortController | undefined
 
-// SEP Autocomplete state
-const sepSuggestions = ref<PendingClaimOption[]>([])
-const showSepDropdown = ref(false)
-const searchingSep = ref(false)
-let sepAbortController: AbortController | undefined
-let sepDebounceTimer: ReturnType<typeof setTimeout> | undefined
+interface AutoHintBadge {
+  tone: 'warning' | 'info' | 'ok'
+  text: string
+}
+
+const itemAutoHints = computed<Partial<Record<SelfAuditCheckKey, AutoHintBadge>>>(() => {
+  const detail = codingEvidence.value
+  if (!detail) return {}
+  const hints: Partial<Record<SelfAuditCheckKey, AutoHintBadge>> = {}
+  const coding = detail.coding
+  const idrg = coding?.idrg
+  const inacbg = coding?.ina_cbg
+  const flags = coding?.audit_flags?.length ? coding.audit_flags : (detail.audit_flags ?? [])
+
+  // Butir 1: Diagnosis Utama (DU)
+  const diagText = coding?.idrg_diagnoses ?? coding?.ina_cbg_diagnoses
+  const [primaryDiag] = readDiagnosisSlots(diagText)
+  if (idrg?.state === 'UNGROUPABLE') {
+    hints.cek_du_konsisten = {
+      tone: 'warning',
+      text: `iDRG ungroupable (${idrg.ungroupable_reason_code || idrg.code}) — periksa kesesuaian diagnosis utama dengan resume.`,
+    }
+  } else if (diagText !== undefined && !primaryDiag) {
+    hints.cek_du_konsisten = {
+      tone: 'warning',
+      text: 'Diagnosis utama dari E-Klaim terbaca kosong — pastikan selaras dengan resume medis.',
+    }
+  } else if (primaryDiag && primaryDiag.toUpperCase().endsWith('.9')) {
+    hints.cek_du_konsisten = {
+      tone: 'info',
+      text: `Diagnosis utama ${primaryDiag.toUpperCase()} berakhir .9 (tidak spesifik) — cek apakah dokumentasi lebih rinci tersedia.`,
+    }
+  }
+
+  // Butir 5: Kamus IM & kaidah 5.10.x
+  const ruleFlags = flags.filter((f) => f.code !== 'AUDIT_IDRG_UNGROUPABLE')
+  if (ruleFlags.length > 0) {
+    const labels = ruleFlags.map((f) => f.category).slice(0, 3).join(', ')
+    hints.cek_kamus_im_benar = {
+      tone: 'warning',
+      text: `Terdeteksi ${ruleFlags.length} sinyal kaidah E-Klaim 5.10.x (${labels}) — verifikasi kelengkapan parameter & kamus IM.`,
+    }
+  }
+
+  // Butir 6: Prosedur (+N / #)
+  const procTokens = splitCodingCodes(coding?.idrg_procedures ?? coding?.ina_cbg_procedures ?? '')
+  if (procTokens.length > 0) {
+    const parsed = procTokens.map(parseProcedureToken)
+    const hasMult = parsed.some((p) => p.multiplicity > 1)
+    const baseSet = new Set(parsed.map((p) => p.base))
+    const hasDupSetting = baseSet.size < parsed.length
+    if (hasMult || hasDupSetting) {
+      hints.cek_prosedur_sesuai = {
+        tone: 'info',
+        text: `Prosedur mencatat ${hasMult ? 'multiplicity (+N)' : ''}${hasMult && hasDupSetting ? ' dan ' : ''}${hasDupSetting ? 'duplikasi setting (#)' : ''} — cocokkan dengan laporan tindakan.`,
+      }
+    }
+  }
+
+  // Butir 8: Kewajaran hasil grouper
+  if (idrg?.state === 'UNGROUPABLE' || inacbg?.state === 'UNGROUPABLE') {
+    const ugCode = idrg?.state === 'UNGROUPABLE'
+      ? (idrg.ungroupable_reason_code || idrg.code)
+      : (inacbg?.code || 'X')
+    hints.cek_grouper_wajar = {
+      tone: 'warning',
+      text: `Grouper melaporkan UNGROUPABLE (${ugCode}) — wajib perbaikan sebelum submit klaim.`,
+    }
+  } else if (detail.ina_cbg_code || detail.eklaim?.idrg_code) {
+    const parts = [
+      detail.ina_cbg_code ? `INA-CBG ${detail.ina_cbg_code}` : '',
+      detail.eklaim?.idrg_code ? `iDRG ${detail.eklaim.idrg_code}` : '',
+    ].filter(Boolean).join(' · ')
+    hints.cek_grouper_wajar = {
+      tone: 'ok',
+      text: `Grouper terisi (${parts}) — lakukan sanity check kesesuaian klinis.`,
+    }
+  }
+
+  return hints
+})
+
+const dpjpSummary = computed(() => {
+  const { items, status } = dpjpEvidence.value
+  if (status === 'loading') return 'Memeriksa riwayat Query DPJP…'
+  if (status === 'failed') return 'Riwayat Query DPJP gagal dimuat.'
+  if (!items.length) return 'Belum ada query untuk SEP ini. Periksa spesifisitas diagnosis pada rekam medis.'
+
+  const answered = items.filter(hasDpjpAnswer).length
+  const waiting = items.filter((query) => !query.waktu_jawab).length
+  const missingSummary = items.length - answered - waiting
+  const counts = [
+    answered && `${answered} jawaban tercatat`,
+    waiting && `${waiting} menunggu jawaban`,
+    missingSummary && `${missingSummary} ringkasan jawaban belum diisi`,
+  ].filter(Boolean).join(' · ')
+  const action = answered
+    ? 'Tinjau jawaban yang relevan.'
+    : missingSummary ? 'Konfirmasi ringkasan jawaban ke DPJP.' : 'Tindak lanjuti query ke DPJP.'
+  return `${counts}. ${action}`
+})
+
+const riChecklist = computed(() => riEvidence.value.status === 'loaded' ? riEvidence.value.record : null)
+
+const missingDocuments = computed(() => {
+  const checklist = riChecklist.value
+  if (!checklist) return []
+  return Object.entries({ ...checklist.bagian_a_items, ...checklist.bagian_b_items })
+    .filter(([, value]) => value === 'KURANG')
+    .map(([key]) => RI_CHECKLIST_ITEM_LABELS[key]?.label ?? key)
+})
+
+const riChecklistStatus = computed(() => {
+  const checklist = riChecklist.value
+  if (!checklist) return ''
+  if (checklist.status_berkas === 'LENGKAP') return 'Lengkap'
+  if (checklist.status_berkas === 'KURANG') return `${checklist.jumlah_kurang} butir kurang`
+  return checklist.jumlah_kurang > 0
+    ? `Pemeriksaan belum selesai · ${checklist.jumlah_kurang} butir kurang`
+    : 'Belum diperiksa'
+})
+
+const riSummary = computed(() => {
+  switch (riEvidence.value.status) {
+    case 'loading': return 'Memeriksa Checklist Pre-Koding RI…'
+    case 'failed': return 'Checklist Pre-Koding RI gagal dimuat.'
+    case 'unavailable': return 'Episode SEP belum ditemukan. Periksa berkas secara manual.'
+    case 'outpatient': return 'Episode rawat jalan. Periksa berkas rawat jalan secara manual.'
+    case 'missing': return 'Checklist Pre-Koding RI belum tercatat. Lengkapi checklist atau verifikasi berkas secara manual.'
+    case 'loaded': return `Pre-Koding RI ${riChecklist.value?.tgl_periksa} · ${riChecklistStatus.value}`
+    default: return ''
+  }
+})
 
 const form = reactive({
-  no_sep: '',
   tgl_audit: todayIso(),
   smf_code: '',
   kode_koder: '',
   auditor_name: '',
-  cek_du_konsisten: 'YA' as SelfAuditAnswer,
-  cek_ds_berbukti: 'YA' as SelfAuditAnswer,
-  cek_ds_tidak_terlewat: 'YA' as SelfAuditAnswer,
-  cek_spesifik_query: 'YA' as SelfAuditAnswer,
-  cek_kamus_im_benar: 'YA' as SelfAuditAnswer,
-  cek_prosedur_sesuai: 'YA' as SelfAuditAnswer,
-  cek_berkas_lengkap: 'YA' as SelfAuditAnswer,
-  cek_grouper_wajar: 'YA' as SelfAuditAnswer,
-  status_pre_submit: 'SIAP_KIRIM' as SelfAuditStatus,
+  cek_du_konsisten: '' as SelfAuditAnswer | '',
+  cek_ds_berbukti: '' as SelfAuditAnswer | '',
+  cek_ds_tidak_terlewat: '' as SelfAuditAnswer | '',
+  cek_spesifik_query: '' as SelfAuditAnswer | '',
+  cek_kamus_im_benar: '' as SelfAuditAnswer | '',
+  cek_prosedur_sesuai: '' as SelfAuditAnswer | '',
+  cek_berkas_lengkap: '' as SelfAuditAnswer | '',
+  cek_grouper_wajar: '' as SelfAuditAnswer | '',
   catatan_pembelajaran: '',
 })
 
@@ -198,14 +351,15 @@ const liveJumlahTemuan = computed<number>(() =>
   CHECK_ITEMS.reduce((acc, item) => acc + (form[item.key] === 'TIDAK' ? 1 : 0), 0),
 )
 
-const liveCheckedCount = computed<number>(() =>
-  CHECK_ITEMS.reduce((acc, item) => acc + (form[item.key] !== 'NA' ? 1 : 0), 0),
-)
+const unreviewedCount = computed(() => CHECK_ITEMS.filter((item) => !form[item.key]).length)
 
-watch(liveJumlahTemuan, (count) => {
-  if (!statusManuallyTouched.value) {
-    form.status_pre_submit = count > 0 ? 'PERLU_PERBAIKAN' : 'SIAP_KIRIM'
-  }
+const liveStatus = computed<SelfAuditStatus | null>(() => {
+  if (unreviewedCount.value > 0) return null
+  if (liveJumlahTemuan.value > 0) return 'PERLU_REVISI'
+  const previous = editingRecord.value
+  return previous && (previous.jumlah_temuan > 0 || previous.status_pre_submit === 'SELESAI_REVISI')
+    ? 'SELESAI_REVISI'
+    : 'SIAP_KIRIM'
 })
 
 async function loadData(): Promise<void> {
@@ -249,10 +403,13 @@ onMounted(() => {
   void loadData()
 })
 
-onBeforeUnmount(() => {
-  sepAbortController?.abort()
-  if (sepDebounceTimer) clearTimeout(sepDebounceTimer)
-})
+function cancelEvidenceRequests(): void {
+  dpjpRequest?.abort()
+  riRequest?.abort()
+  codingRequest?.abort()
+}
+
+onBeforeUnmount(cancelEvidenceRequests)
 
 // Filtered register rows
 const filteredRecords = computed<CodingSelfAudit[]>(() => {
@@ -403,107 +560,132 @@ const paretoChartOption = computed<EChartsCoreOption | null>(() => {
   }
 })
 
-// SEP Lookup Autocomplete
-function onSepInput(): void {
-  if (editingRecord.value) return
-  const q = form.no_sep.trim()
-  if (sepDebounceTimer) clearTimeout(sepDebounceTimer)
-  if (q.length < 3) {
-    sepSuggestions.value = []
-    showSepDropdown.value = false
+async function loadDpjpEvidence(noSep: string): Promise<void> {
+  dpjpRequest?.abort()
+  const request = new AbortController()
+  dpjpRequest = request
+  dpjpEvidence.value = { status: 'loading', items: [] }
+  try {
+    const items = await listDpjpQueries(undefined, { noSep, signal: request.signal })
+    if (!request.signal.aborted) dpjpEvidence.value = { status: 'loaded', items }
+  } catch {
+    if (!request.signal.aborted) dpjpEvidence.value = { status: 'failed', items: [] }
+  }
+}
+
+async function loadChecklistEvidence(noSep: string, claim?: OperationalClaimOption): Promise<void> {
+  riRequest?.abort()
+  const request = new AbortController()
+  riRequest = request
+  riEvidence.value = { status: 'loading' }
+  try {
+    const episode = claim ?? (await searchOperationalClaims(noSep, request.signal))
+      .find((option) => option.no_sep === noSep)
+    if (request.signal.aborted) return
+    if (!episode) {
+      riEvidence.value = { status: 'unavailable' }
+      return
+    }
+    if (episode.jenis_rawat === 'RJ') {
+      riEvidence.value = { status: 'outpatient' }
+      return
+    }
+    if (!episode.ri_checklist_id) {
+      riEvidence.value = { status: 'missing' }
+      return
+    }
+    const record = await getRIChecklist(episode.ri_checklist_id, request.signal)
+    if (!request.signal.aborted) {
+      riEvidence.value = record.no_sep === noSep ? { status: 'loaded', record } : { status: 'failed' }
+    }
+  } catch {
+    if (!request.signal.aborted) riEvidence.value = { status: 'failed' }
+  }
+}
+
+async function loadCodingEvidence(noSep: string): Promise<void> {
+  codingRequest?.abort()
+  const request = new AbortController()
+  codingRequest = request
+  codingEvidence.value = null
+  try {
+    const detail = await fetchIdrgParallelDetail(noSep, request.signal)
+    if (!request.signal.aborted) codingEvidence.value = detail
+  } catch {
+    if (!request.signal.aborted) codingEvidence.value = null
+  }
+}
+
+watch([showFormModal, auditSep], ([open, noSep]) => {
+  cancelEvidenceRequests()
+  evidencePanel.value = null
+  if (!open || !noSep) {
+    dpjpEvidence.value = { status: 'idle', items: [] }
+    riEvidence.value = { status: 'idle' }
+    codingEvidence.value = null
     return
   }
-  sepDebounceTimer = setTimeout(() => {
-    void lookupSepOptions(q)
-  }, 240)
-}
+  void loadDpjpEvidence(noSep)
+  void loadChecklistEvidence(noSep, selectedClaim.value ?? undefined)
+  void loadCodingEvidence(noSep)
+})
 
-async function lookupSepOptions(query: string): Promise<void> {
-  sepAbortController?.abort()
-  const ctrl = new AbortController()
-  sepAbortController = ctrl
-  searchingSep.value = true
-  try {
-    const list = await searchPendingClaims(appStore.filters, query, ctrl.signal)
-    if (ctrl.signal.aborted) return
-    sepSuggestions.value = list.slice(0, 8)
-    showSepDropdown.value = sepSuggestions.value.length > 0
-  } catch {
-    if (!ctrl.signal.aborted) {
-      sepSuggestions.value = []
-      showSepDropdown.value = false
-    }
-  } finally {
-    if (!ctrl.signal.aborted) {
-      searchingSep.value = false
-    }
+function selectClaim(claim: OperationalClaimOption | null): void {
+  if (selectedClaim.value?.no_sep !== claim?.no_sep) {
+    for (const item of CHECK_ITEMS) form[item.key] = ''
+    form.catatan_pembelajaran = ''
+    dpjpEvidenceId.value = null
   }
+  selectedClaim.value = claim
+  form.smf_code = claim?.smf_code ?? ''
+  formError.value = null
 }
 
-function selectSepOption(opt: PendingClaimOption): void {
-  form.no_sep = opt.no_sep
-  if (!authStore.isSmfLocked && opt.smf_code) {
-    form.smf_code = opt.smf_code
-  }
-  showSepDropdown.value = false
+function closeForm(): void {
+  showFormModal.value = false
 }
 
-// Modal Open / Submit
+async function closeEvidencePanel(buttonId: string): Promise<void> {
+  evidencePanel.value = null
+  await nextTick()
+  document.getElementById(buttonId)?.focus({ preventScroll: true })
+}
+
+function selectDpjpEvidence(id: number | null): void {
+  dpjpEvidenceId.value = id
+  void closeEvidencePanel('self-audit-dpjp-button')
+}
+
 function openCreateModal(): void {
   editingRecord.value = null
   formError.value = null
-  statusManuallyTouched.value = false
-  sepSuggestions.value = []
-  showSepDropdown.value = false
-
-  form.no_sep = ''
+  dpjpEvidenceId.value = null
+  selectClaim(null)
   form.tgl_audit = todayIso()
-  form.smf_code = authStore.isSmfLocked
-    ? authStore.lockedSmfCode
-    : appStore.filters.smf_code || ''
   form.kode_koder = authStore.user?.kode_koder || ''
   form.auditor_name = authStore.user?.display_name || ''
-  form.cek_du_konsisten = 'YA'
-  form.cek_ds_berbukti = 'YA'
-  form.cek_ds_tidak_terlewat = 'YA'
-  form.cek_spesifik_query = 'YA'
-  form.cek_kamus_im_benar = 'YA'
-  form.cek_prosedur_sesuai = 'YA'
-  form.cek_berkas_lengkap = 'YA'
-  form.cek_grouper_wajar = 'YA'
-  form.status_pre_submit = 'SIAP_KIRIM'
+  for (const item of CHECK_ITEMS) form[item.key] = ''
   form.catatan_pembelajaran = ''
   showFormModal.value = true
 }
 
 function openEditModal(rec: CodingSelfAudit): void {
   editingRecord.value = rec
+  selectedClaim.value = null
   formError.value = null
-  statusManuallyTouched.value = true
-  sepSuggestions.value = []
-  showSepDropdown.value = false
-
-  form.no_sep = rec.no_sep
+  dpjpEvidenceId.value = rec.dpjp_query_id ?? null
   form.tgl_audit = rec.tgl_audit ? rec.tgl_audit.slice(0, 10) : todayIso()
   form.smf_code = rec.smf_code || ''
   form.kode_koder = rec.kode_koder || ''
   form.auditor_name = rec.auditor_name || authStore.user?.display_name || ''
-  form.cek_du_konsisten = rec.cek_du_konsisten
-  form.cek_ds_berbukti = rec.cek_ds_berbukti
-  form.cek_ds_tidak_terlewat = rec.cek_ds_tidak_terlewat
-  form.cek_spesifik_query = rec.cek_spesifik_query
-  form.cek_kamus_im_benar = rec.cek_kamus_im_benar
-  form.cek_prosedur_sesuai = rec.cek_prosedur_sesuai
-  form.cek_berkas_lengkap = rec.cek_berkas_lengkap
-  form.cek_grouper_wajar = rec.cek_grouper_wajar
-  form.status_pre_submit = normalizeDisplayStatus(rec.status_pre_submit)
+  for (const item of CHECK_ITEMS) form[item.key] = rec[item.key]
   form.catatan_pembelajaran = rec.catatan_pembelajaran || ''
   showFormModal.value = true
 }
 
 async function submitForm(): Promise<void> {
   formError.value = null
-  const noSep = form.no_sep.trim()
+  const noSep = auditSep.value
   const kodeKoder = form.kode_koder.trim().toUpperCase()
 
   if (!noSep) {
@@ -519,6 +701,14 @@ async function submitForm(): Promise<void> {
     return
   }
 
+  const status = liveStatus.value
+  if (!status) {
+    formError.value = 'Nilai seluruh delapan butir sebelum menyimpan.'
+    return
+  }
+  const answers = Object.fromEntries(CHECK_ITEMS.map(({ key }) => [key, form[key]])) as Record<SelfAuditCheckKey, SelfAuditAnswer>
+  const existingEvidenceId = editingRecord.value?.dpjp_query_id ?? null
+
   submitting.value = true
   try {
     const payload = {
@@ -527,15 +717,9 @@ async function submitForm(): Promise<void> {
       smf_code: form.smf_code || undefined,
       kode_koder: kodeKoder,
       auditor_name: form.auditor_name.trim() || null,
-      cek_du_konsisten: form.cek_du_konsisten,
-      cek_ds_berbukti: form.cek_ds_berbukti,
-      cek_ds_tidak_terlewat: form.cek_ds_tidak_terlewat,
-      cek_spesifik_query: form.cek_spesifik_query,
-      cek_kamus_im_benar: form.cek_kamus_im_benar,
-      cek_prosedur_sesuai: form.cek_prosedur_sesuai,
-      cek_berkas_lengkap: form.cek_berkas_lengkap,
-      cek_grouper_wajar: form.cek_grouper_wajar,
-      status_pre_submit: form.status_pre_submit,
+      ...answers,
+      dpjp_query_id: dpjpEvidenceId.value === existingEvidenceId ? undefined : dpjpEvidenceId.value,
+      status_pre_submit: status,
       catatan_pembelajaran: form.catatan_pembelajaran.trim() || null,
     }
 
@@ -547,7 +731,7 @@ async function submitForm(): Promise<void> {
       feedbackMessage.value = `Self-audit 8 butir untuk SEP ${noSep} berhasil disimpan (${liveJumlahTemuan.value} temuan).`
     }
 
-    showFormModal.value = false
+    closeForm()
     await loadData()
   } catch (err) {
     formError.value =
@@ -974,7 +1158,7 @@ async function handleImported(result: XlsxImportResult): Promise<void> {
     <div
       v-if="showFormModal"
       class="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
-      @click.self="showFormModal = false"
+      @click.self="closeForm"
     >
       <div
         role="dialog"
@@ -996,7 +1180,7 @@ async function handleImported(result: XlsxImportResult): Promise<void> {
             type="button"
             aria-label="Tutup modal"
             class="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-            @click="showFormModal = false"
+            @click="closeForm"
           >
             <X class="h-4 w-4" />
           </button>
@@ -1015,49 +1199,13 @@ async function handleImported(result: XlsxImportResult): Promise<void> {
 
           <!-- Header Metadata Fields -->
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <!-- No. SEP with autocomplete -->
-            <div class="relative sm:col-span-2">
-              <label class="block font-semibold text-slate-700">No. SEP *</label>
-              <input
-                v-model="form.no_sep"
-                type="text"
-                required
-                :readonly="Boolean(editingRecord)"
-                placeholder="Ketik minimal 3 karakter No. SEP untuk pencarian…"
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
-                :class="editingRecord ? 'bg-slate-100 text-slate-600' : 'bg-white'"
-                @input="onSepInput"
-                @focus="showSepDropdown = sepSuggestions.length > 0"
-              />
-              <span
-                v-if="searchingSep"
-                class="pointer-events-none absolute right-3 top-[30px] text-[10px] text-slate-400"
-              >
-                Mencari…
-              </span>
-              <div
-                v-if="showSepDropdown && !editingRecord"
-                class="absolute z-20 mt-1 max-h-48 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg"
-              >
-                <button
-                  v-for="opt in sepSuggestions"
-                  :key="opt.no_sep"
-                  type="button"
-                  class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-clinical-50"
-                  @click="selectSepOption(opt)"
-                >
-                  <div>
-                    <p class="font-mono font-semibold text-slate-900">{{ opt.no_sep }}</p>
-                    <p class="text-[10px] text-slate-500">
-                      {{ formatSmfLabel(opt.smf_code) }} · {{ opt.jenis_rawat }} · Pulang {{ opt.tgl_pulang }}
-                    </p>
-                  </div>
-                  <span class="badge-pill bg-slate-100 text-[10px] font-semibold text-slate-700">
-                    {{ opt.status_klaim }}
-                  </span>
-                </button>
-              </div>
-            </div>
+            <ClaimSepField
+              id="self-audit-sep"
+              class="sm:col-span-2"
+              :existing-sep="editingRecord?.no_sep"
+              :disabled="submitting"
+              @select="selectClaim"
+            />
 
             <div>
               <label class="block font-semibold text-slate-700">Tanggal Self-Audit *</label>
@@ -1081,17 +1229,14 @@ async function handleImported(result: XlsxImportResult): Promise<void> {
             </div>
 
             <div>
-              <label class="block font-semibold text-slate-700">SMF (otomatis dari SEP bila tersedia)</label>
-              <select
-                v-model="form.smf_code"
-                :disabled="authStore.isSmfLocked"
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              >
-                <option value="">Otomatis dari klaim SEP</option>
-                <option v-for="smf in appStore.smfOptions" :key="smf.value" :value="smf.value">
-                  {{ smf.label }}
-                </option>
-              </select>
+              <label for="self-audit-smf" class="block font-semibold text-slate-700">SMF dari SEP</label>
+              <input
+                id="self-audit-smf"
+                :value="form.smf_code ? formatSmfLabel(form.smf_code) : ''"
+                readonly
+                placeholder="Terisi setelah SEP dipilih"
+                class="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs"
+              />
             </div>
 
             <div>
@@ -1115,6 +1260,10 @@ async function handleImported(result: XlsxImportResult): Promise<void> {
                 Pilih <strong>Tidak</strong> bila perlu perbaikan sebelum submit
               </span>
             </div>
+            <p class="text-[11px] text-slate-600">
+              <strong class="text-clinical-700">Deteksi otomatis &amp; hint E-Klaim 5.10.x pada butir 1, 4, 5, 6, 7, dan 8 (non-destruktif).</strong>
+              {{ auditSep ? 'Koder menetapkan jawaban untuk setiap butir.' : 'Pilih SEP untuk memeriksa bukti.' }}
+            </p>
 
             <div class="divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200">
               <div
@@ -1124,13 +1273,73 @@ async function handleImported(result: XlsxImportResult): Promise<void> {
                 :class="form[item.key] === 'TIDAK' ? 'bg-rose-50/40' : ''"
               >
                 <div class="min-w-0 flex-1">
-                  <p class="font-semibold text-slate-900">
-                    <span class="mr-1 inline-flex h-4.5 w-4.5 items-center justify-center rounded-full bg-slate-100 font-mono text-[10px] font-bold text-slate-700">
-                      {{ item.number }}
-                    </span>
-                    {{ item.title }}
-                  </p>
+                  <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <p class="font-semibold text-slate-900">
+                      <span class="mr-1 inline-flex h-4.5 w-4.5 items-center justify-center rounded-full bg-slate-100 font-mono text-[10px] font-bold text-slate-700">
+                        {{ item.number }}
+                      </span>
+                      {{ item.title }}
+                    </p>
+                  </div>
                   <p class="mt-0.5 text-[11px] text-slate-500">{{ item.hint }}</p>
+                  <p
+                    v-if="auditSep && itemAutoHints[item.key]"
+                    role="status"
+                    class="mt-1 inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium"
+                    :class="
+                      itemAutoHints[item.key]?.tone === 'warning'
+                        ? 'border-amber-200 bg-amber-50 text-amber-950'
+                        : itemAutoHints[item.key]?.tone === 'ok'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                          : 'border-clinical-200 bg-clinical-50 text-clinical-900'
+                    "
+                  >
+                    {{ itemAutoHints[item.key]?.text }}
+                  </p>
+                  <div v-if="auditSep && item.key === 'cek_spesifik_query'" class="mt-1 text-[11px]">
+                    <p role="status" class="font-medium text-clinical-700">
+                      {{ dpjpSummary }}
+                    </p>
+                    <div class="flex flex-wrap items-baseline gap-x-2">
+                      <button
+                        id="self-audit-dpjp-button"
+                        type="button"
+                        aria-haspopup="dialog"
+                        :disabled="submitting"
+                        class="font-semibold text-clinical-700 underline underline-offset-2 disabled:opacity-60"
+                        @click="evidencePanel = 'dpjp'"
+                      >
+                        Lihat Klarifikasi DPJP
+                      </button>
+                      <span v-if="dpjpEvidenceId !== null" class="text-slate-600">Bukti dipilih</span>
+                    </div>
+                  </div>
+                  <div v-if="auditSep && item.key === 'cek_berkas_lengkap'" class="mt-1 text-[11px]">
+                    <p role="status" class="font-medium text-clinical-700">{{ riSummary }}</p>
+                    <p v-if="riChecklist && (riChecklist.jumlah_kurang > 0 || missingDocuments.length > 0) && form.cek_berkas_lengkap === 'YA'" role="status" class="font-semibold text-amber-800">
+                      Periksa kembali jawaban Ya. Checklist RI masih mencatat kekurangan berkas.
+                    </p>
+                    <button
+                      v-if="riChecklist"
+                      id="self-audit-ri-button"
+                      type="button"
+                      aria-haspopup="dialog"
+                      :disabled="submitting"
+                      class="font-semibold text-clinical-700 underline underline-offset-2 disabled:opacity-60"
+                      @click="evidencePanel = 'ri'"
+                    >
+                      {{ missingDocuments.length ? 'Lihat Kekurangan Berkas' : 'Lihat Status Berkas' }}
+                    </button>
+                    <button
+                      v-else-if="riEvidence.status === 'failed' || riEvidence.status === 'missing' || riEvidence.status === 'unavailable'"
+                      type="button"
+                      :disabled="submitting"
+                      class="font-semibold text-clinical-700 underline underline-offset-2 disabled:opacity-60"
+                      @click="loadChecklistEvidence(auditSep)"
+                    >
+                      Periksa ulang
+                    </button>
+                  </div>
                 </div>
 
                 <!-- Segmented Ya / Tidak / NA Toggle -->
@@ -1145,6 +1354,7 @@ async function handleImported(result: XlsxImportResult): Promise<void> {
                     type="button"
                     role="radio"
                     :aria-checked="form[item.key] === opt.value"
+                    :disabled="submitting || (!editingRecord && !selectedClaim)"
                     class="rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors"
                     :class="
                       form[item.key] === opt.value
@@ -1170,39 +1380,14 @@ async function handleImported(result: XlsxImportResult): Promise<void> {
               <p class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                 Ringkasan Otomatis
               </p>
-              <div class="mt-1.5 flex items-baseline gap-2">
-                <span
-                  class="text-xl font-bold tabular-nums"
-                  :class="liveJumlahTemuan > 0 ? 'text-rose-700' : 'text-emerald-700'"
-                >
-                  {{ formatInteger(liveJumlahTemuan) }} Temuan
-                </span>
-                <span class="text-[11px] text-slate-500">
-                  dari {{ formatInteger(liveCheckedCount) }} butir berlaku
-                </span>
-              </div>
-              <p class="mt-0.5 text-[11px] text-slate-500">
-                {{
-                  liveJumlahTemuan === 0
-                    ? 'Seluruh butir berlaku terpenuhi — berkas siap kirim.'
-                    : 'Selesaikan perbaikan temuan sebelum klaim dikirim ke BPJS.'
-                }}
+              <p class="mt-1.5 text-sm font-semibold text-slate-900">
+                <template v-if="unreviewedCount < CHECK_ITEMS.length">{{ formatInteger(liveJumlahTemuan) }} temuan</template>
+                <template v-if="unreviewedCount">{{ unreviewedCount < CHECK_ITEMS.length ? ' · ' : '' }}{{ formatInteger(unreviewedCount) }} butir belum diperiksa</template>
               </p>
             </div>
-
             <div>
-              <label class="block text-[11px] font-semibold uppercase tracking-wide text-slate-700">
-                Status Pre-Submit *
-              </label>
-              <select
-                v-model="form.status_pre_submit"
-                class="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
-                @change="statusManuallyTouched = true"
-              >
-                <option value="SIAP_KIRIM">SIAP_KIRIM — Siap Dikirim ke BPJS</option>
-                <option value="PERLU_PERBAIKAN">PERLU_PERBAIKAN — Perlu Revisi Pre-Submit</option>
-                <option value="DRAFT">DRAFT — Pemeriksaan Belum Selesai</option>
-              </select>
+              <p class="text-[11px] font-semibold uppercase tracking-wide text-slate-700">Status Pre-Submit</p>
+              <p class="mt-1.5 font-semibold" role="status">{{ liveStatus ? formatStatusLabel(liveStatus) : 'Belum diperiksa' }}</p>
             </div>
           </div>
 
@@ -1225,13 +1410,13 @@ async function handleImported(result: XlsxImportResult): Promise<void> {
               type="button"
               :disabled="submitting"
               class="rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-              @click="showFormModal = false"
+              @click="closeForm"
             >
               Batal
             </button>
             <button
               type="submit"
-              :disabled="submitting"
+              :disabled="submitting || !liveStatus || (!editingRecord && !selectedClaim)"
               class="rounded-lg bg-clinical-600 px-4 py-2 font-semibold text-white shadow-sm hover:bg-clinical-700 disabled:opacity-60"
             >
               {{ submitting ? 'Menyimpan…' : editingRecord ? 'Simpan Perubahan' : 'Simpan Self-Audit' }}
@@ -1240,6 +1425,37 @@ async function handleImported(result: XlsxImportResult): Promise<void> {
         </form>
       </div>
     </div>
+
+    <SelfAuditDpjpPanel
+      v-if="showFormModal && auditSep && evidencePanel === 'dpjp'"
+      :no-sep="auditSep"
+      :evidence-id="dpjpEvidenceId"
+      :items="dpjpEvidence.items"
+      :loading="dpjpEvidence.status === 'loading'"
+      :failed="dpjpEvidence.status === 'failed'"
+      @retry="loadDpjpEvidence(auditSep)"
+      @select="selectDpjpEvidence"
+      @close="closeEvidencePanel('self-audit-dpjp-button')"
+    />
+
+    <SelfAuditEvidenceDrawer
+      v-if="showFormModal && auditSep && evidencePanel === 'ri' && riChecklist"
+      title="Checklist Pre-Koding RI"
+      :no-sep="auditSep"
+      @close="closeEvidencePanel('self-audit-ri-button')"
+    >
+      <p class="font-semibold">{{ riChecklistStatus }}</p>
+      <p class="mt-1 text-xs text-slate-600">Tanggal periksa {{ riChecklist.tgl_periksa }}</p>
+      <ul v-if="missingDocuments.length" class="mt-4 list-disc space-y-2 pl-5 text-slate-800">
+        <li v-for="label in missingDocuments" :key="label">{{ label }}</li>
+      </ul>
+      <p v-else-if="riChecklist.jumlah_kurang > 0 || riChecklist.status_berkas === 'KURANG'" class="mt-4 text-slate-600">
+        Rincian kekurangan belum tercatat. Tinjau berkas dan perbarui Checklist Pre-Koding RI.
+      </p>
+      <p v-if="riChecklist.status_berkas === 'BELUM_DIPERIKSA'" class="mt-4 text-slate-600">
+        Lengkapi pemeriksaan di Checklist Pre-Koding RI atau verifikasi berkas secara manual.
+      </p>
+    </SelfAuditEvidenceDrawer>
 
     <!-- Reusable Zero-PII Excel Import Modal -->
     <XlsxImportModal
