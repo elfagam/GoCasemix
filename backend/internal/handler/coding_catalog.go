@@ -35,14 +35,25 @@ func (h CodingCatalogHandler) Search(w http.ResponseWriter, r *http.Request) {
 
 func (h CodingCatalogHandler) Check(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Master string             `json:"master"`
-		Codes  []coding.CodeInput `json:"codes"`
+		Master  string               `json:"master"`
+		Codes   []coding.CodeInput   `json:"codes"`
+		Context *coding.CheckContext `json:"context,omitempty"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !coding.ValidMaster(req.Master) ||
 		len(req.Codes) == 0 || len(req.Codes) > 250 {
 		writeError(w, http.StatusBadRequest, "INVALID_CODING_CHECK", "Pilih master dan masukkan 1–250 kode untuk diperiksa.", nil)
 		return
+	}
+	if req.Context != nil {
+		req.Context.JenisRawat = strings.ToUpper(strings.TrimSpace(req.Context.JenisRawat))
+		req.Context.Gender = strings.ToUpper(strings.TrimSpace(req.Context.Gender))
+		if (req.Context.JenisRawat != "" && req.Context.JenisRawat != "RI" && req.Context.JenisRawat != "RJ") ||
+			(req.Context.Gender != "" && req.Context.Gender != "L" && req.Context.Gender != "P") ||
+			(req.Context.UmurHari != nil && *req.Context.UmurHari < 0) {
+			writeError(w, http.StatusBadRequest, "INVALID_CODING_CHECK", "Konteks klinis tidak valid (jenis_rawat: RI/RJ, gender: L/P, umur_hari >= 0).", nil)
+			return
+		}
 	}
 	primaryCount := 0
 	for i := range req.Codes {
@@ -69,7 +80,7 @@ func (h CodingCatalogHandler) Check(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, err := h.catalog.Check(r.Context(), req.Master, req.Codes)
+	result, err := h.catalog.CheckWithContext(r.Context(), req.Master, req.Codes, req.Context)
 	if h.writeCatalogError(w, err) {
 		return
 	}

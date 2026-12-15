@@ -131,12 +131,21 @@ type Finding struct {
 }
 
 type CheckResult struct {
-	Versions map[string]Version `json:"versions"`
-	Findings []Finding          `json:"findings"`
+	Versions    map[string]Version `json:"versions"`
+	Findings    []Finding          `json:"findings"`
+	Suggestions []AssistSuggestion `json:"suggestions"`
 }
 
 func (c Catalog) Check(ctx context.Context, master string, inputs []CodeInput) (CheckResult, error) {
-	result := CheckResult{Versions: make(map[string]Version), Findings: make([]Finding, 0, len(inputs))}
+	return c.CheckWithContext(ctx, master, inputs, nil)
+}
+
+func (c Catalog) CheckWithContext(ctx context.Context, master string, inputs []CodeInput, checkCtx *CheckContext) (CheckResult, error) {
+	result := CheckResult{
+		Versions:    make(map[string]Version),
+		Findings:    make([]Finding, 0, len(inputs)),
+		Suggestions: make([]AssistSuggestion, 0),
+	}
 	if c.Pool == nil {
 		return result, ErrInactiveMaster
 	}
@@ -218,6 +227,7 @@ func (c Catalog) Check(ctx context.Context, master string, inputs []CodeInput) (
 	}
 	addICSAdvice(master, result.Findings)
 	addProcedureMultiplicityAdvice(master, result.Findings)
+	result.Suggestions = EvaluateAssistRules(master, result.Findings, checkCtx)
 	return result, nil
 }
 
