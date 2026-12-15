@@ -34,6 +34,7 @@ import type {
   CodingAuditSampleInput,
   CodingAuditSampleItem,
   CodingAuditSuggestionPage,
+  CodingCheckContext,
   CodingCheckResult,
   CodingCodeInput,
   CodingMaster,
@@ -1132,8 +1133,20 @@ export async function searchCodingMaster(master: CodingMaster, kind: CodingKind 
   return unwrapEnvelope(res).data
 }
 
-export async function checkCodingMaster(master: CodingMaster, codes: CodingCodeInput[], signal: AbortSignal) {
-  const res = await apiPost<ApiSuccessEnvelope<CodingCheckResult>>('/coding-catalog/check', { master, codes }, { signal })
+export async function checkCodingMaster(
+  master: CodingMaster,
+  codes: CodingCodeInput[],
+  signal?: AbortSignal,
+  context?: CodingCheckContext | null,
+) {
+  const payload: { master: CodingMaster; codes: CodingCodeInput[]; context?: CodingCheckContext } = {
+    master,
+    codes,
+  }
+  if (context && (context.jenis_rawat || context.umur_hari !== undefined || context.gender)) {
+    payload.context = context
+  }
+  const res = await apiPost<ApiSuccessEnvelope<CodingCheckResult>>('/coding-catalog/check', payload, { signal })
   return unwrapEnvelope(res).data
 }
 

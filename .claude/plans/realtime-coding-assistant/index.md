@@ -108,14 +108,14 @@ flowchart LR
 
 **Objective**: Meningkatkan `CodingCheckPanel.vue` menjadi Live Co-Pilot debounced 350ms dengan kartu saran 3 warna dan aksi 1-klik yang otomatis bekerja di seluruh 3 workspace (`KodingIdrgView.vue` standalone, Modal Koding Paralel iDRG, dan `CodingAuditCasesPanel.vue`).
 
-- [ ] **2.1 TypeScript Types & API Client (`frontend/src/types/casemix.ts`, `frontend/src/lib/api.ts`)**:
+- [x] **2.1 TypeScript Types & API Client (`frontend/src/types/casemix.ts`, `frontend/src/lib/api.ts`)**:
   - Tambahkan `CodingCheckContext`, `CodingAssistSeverity` (`'BLOCKER' | 'REVIEW' | 'INFO'`), `CodingAssistActionType`, `CodingAssistSuggestion`, dan field opsional `suggestions?: CodingAssistSuggestion[]` pada `CodingCheckResult`.
   - Perluas `checkCodingMaster(master, codes, signal?, context?)` secara backward-compatible untuk mengirim `context` bila tersedia.
-- [ ] **2.2 Debounced Auto-Evaluation (350ms) di `CodingCheckPanel.vue`**:
+- [x] **2.2 Debounced Auto-Evaluation (350ms) di `CodingCheckPanel.vue`**:
   - Tambahkan props opsional `noSep?: string`, `context?: CodingCheckContext | null`, serta event `openQuickRef` (opsional) tanpa memecah caller lama.
   - Saat `primary`, `secondary`, `procedures`, atau `master` berubah: jalankan debounce **350ms** dengan `AbortController` (batal otomatis jika user masih mengetik) — **pertahankan** hasil sebelumnya secara halus (`stale` indicator ringan) agar UI tidak berkedip/hilang kasar saat mengetik. Tombol manual *"Periksa Koding"* tetap tersedia untuk trigger instan.
   - Lacak `dismissedIds = ref<Set<string>>` (reset saat SEP berubah) agar tombol *"Abaikan"* menyembunyikan saran tanpa mengganggu saran lain.
-- [ ] **2.3 Kartu Saran 3 Warna & Aksi 1-Klik**:
+- [x] **2.3 Kartu Saran 3 Warna & Aksi 1-Klik**:
   - Render panel **Asisten Koding 5.10.x (Co-Pilot)** tepat di atas daftar temuan per-kode dengan warna WCAG AA:
     - `BLOCKER`: border/bg rose (`bg-rose-50 border-rose-200 text-rose-900`)
     - `REVIEW`: border/bg amber (`bg-amber-50 border-amber-200 text-amber-900`)
@@ -126,7 +126,7 @@ flowchart LR
     - `OPEN_QUICK_REF`: **Buka Referensi Cepat** (emit `openQuickRef` atau buka `IdrgQuickRefDrawer`).
     - `CREATE_DPJP_QUERY`: **Buat Query DPJP** (navigasi ke `/query-dpjp` dengan prefill netral — terhubung di Phase 3).
     - Selalu sediakan tombol sekunder **Abaikan** (kecuali `BLOCKER` tetap bisa diminimize dengan label *"Tandai Sudah Dicek"*).
-- [ ] **2.4 Propagasi Otomatis di 3 Workspace**:
+- [x] **2.4 Propagasi Otomatis di 3 Workspace**:
   - Pastikan `KodingIdrgView.vue` (standalone & Modal Koding Paralel) dan `CodingAuditCasesPanel.vue` meneruskan `:no-sep`, `:context="{ jenis_rawat }"`, dan handler `@open-quick-ref` ke `CodingCheckPanel.vue`.
 
 ---

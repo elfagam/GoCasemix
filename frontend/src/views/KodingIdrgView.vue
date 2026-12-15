@@ -1208,7 +1208,7 @@ async function submitCreateParallel(status: IDRGParallelStatus): Promise<void> {
         @click="showManualCodingCheck = !showManualCodingCheck">
         <BookOpen class="h-4 w-4" />{{ showManualCodingCheck ? 'Tutup Periksa Koding' : 'Periksa Koding Manual' }}
       </button>
-      <CodingCheckPanel v-if="showManualCodingCheck" />
+      <CodingCheckPanel v-if="showManualCodingCheck" @open-quick-ref="showQuickRefDrawer = true" />
     </div>
 
     <!-- Antrean Tindak Lanjut Audit E-Klaim 5.10.x (1-Click Drill-Down Queue) -->
@@ -1530,7 +1530,8 @@ async function submitCreateParallel(status: IDRGParallelStatus): Promise<void> {
     </section>
 
     <CodingAuditCasesPanel ref="auditCasesPanelRef" v-if="canInputAudit && activeOpsTab === 'audit'" :year="appStore.filters.tahun"
-      :month="appStore.filters.bulan ?? null" :scope="appStore.filters.smf_code || ''" :smf-options="appStore.smfOptions" @saved="loadAll()" />
+      :month="appStore.filters.bulan ?? null" :scope="appStore.filters.smf_code || ''" :smf-options="appStore.smfOptions"
+      @saved="loadAll()" @open-quick-ref="showQuickRefDrawer = true" />
 
     <!-- Modal: Input Coding Audit -->
     <div
@@ -1912,8 +1913,9 @@ async function submitCreateParallel(status: IDRGParallelStatus): Promise<void> {
               @click="toggleParallelCodingCheck">
               {{ showClaimCodingCheck ? 'Tutup Periksa Koding' : 'Periksa Koding' }}
             </button>
-            <CodingCheckPanel v-if="showClaimCodingCheck" :claim="parallelDetail" :resume-fields="parallelResumeFields"
-              :disabled="submitting || syncingIDRG" />
+            <CodingCheckPanel v-if="showClaimCodingCheck" :claim="parallelDetail" :no-sep="parallelDetail.no_sep"
+              :context="{ jenis_rawat: parallelDetail.jenis_rawat }" :resume-fields="parallelResumeFields"
+              :disabled="submitting || syncingIDRG" @open-quick-ref="showQuickRefDrawer = true" />
 
             <fieldset :disabled="submitting || syncingIDRG" class="space-y-3">
               <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">

@@ -15,7 +15,7 @@ import type {
 const props = defineProps<{
   year: number; month: number | null; scope: string; smfOptions: { value: string; label: string }[]
 }>()
-const emit = defineEmits<{ saved: [] }>()
+const emit = defineEmits<{ saved: []; openQuickRef: [] }>()
 const items = ref<CodingAuditCase[]>([])
 const show = ref(false)
 const fixedSep = ref('')
@@ -250,7 +250,9 @@ async function save(): Promise<void> {
         </div>
         <CodingResumeAnalysisPanel v-if="detail.jenis_rawat === 'RI'" :no-sep="detail.no_sep" :scope="scope"
           :snapshot="detail.coding" :disabled="saving" @use-codes="useResumeCodes" />
-        <CodingCheckPanel v-if="inspection" :claim="detail" :resume-fields="resumeFields" :disabled="saving" />
+        <CodingCheckPanel v-if="inspection" :claim="detail" :no-sep="detail.no_sep"
+          :context="{ jenis_rawat: detail.jenis_rawat }" :resume-fields="resumeFields" :disabled="saving"
+          @open-quick-ref="emit('openQuickRef')" />
         <form class="space-y-3" @submit.prevent="save">
           <fieldset :disabled="saving" class="grid gap-3 sm:grid-cols-2">
             <label class="block font-semibold text-slate-700">

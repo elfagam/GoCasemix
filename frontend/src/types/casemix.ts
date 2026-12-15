@@ -1299,6 +1299,46 @@ export interface CodingCodeInput {
   setting_count?: number
 }
 
+export interface CodingCheckContext {
+  jenis_rawat?: JenisRawat
+  umur_hari?: number
+  gender?: 'L' | 'P'
+}
+
+export type CodingAssistSeverity = 'BLOCKER' | 'REVIEW' | 'INFO'
+export type CodingSuggestionSeverity = CodingAssistSeverity
+
+export type CodingAssistActionType =
+  | 'ADD_CODE'
+  | 'CONVERT_MULTIPLICITY'
+  | 'OPEN_QUICK_REF'
+  | 'CREATE_DPJP_QUERY'
+  | 'NONE'
+export type CodingSuggestionActionType = CodingAssistActionType
+
+export interface CodingAssistActionPayload {
+  kind?: 'DIAGNOSIS' | 'PROCEDURE'
+  code?: string
+  codes?: string[]
+  base_code?: string
+  count?: number
+  target_token?: string
+  format?: string
+  fakta?: string
+}
+
+export interface CodingAssistSuggestion {
+  id: string
+  severity: CodingAssistSeverity
+  rule_code: string
+  title: string
+  message: string
+  action_type?: CodingAssistActionType
+  action_payload?: CodingAssistActionPayload
+}
+
+export type CodingSuggestion = CodingAssistSuggestion
+
 export interface CodingCheckResult {
   versions: Partial<Record<CodingMaster, CodingMasterVersion>>
   findings: {
@@ -1307,6 +1347,7 @@ export interface CodingCheckResult {
     ina_cbg: CodingMasterEntry | null
     advice: string[]
   }[]
+  suggestions?: CodingAssistSuggestion[]
 }
 
 export interface EKlaimIDRGTopupOption {
