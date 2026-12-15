@@ -12,6 +12,7 @@ import type {
   BackendCostAnalysisPayload,
   BackendD01Result,
   BackendD02MonthSeries,
+  BackendD09GroupMetric,
   BackendD09Result,
   BackendD11Result,
   BackendD12Result,
@@ -26,8 +27,25 @@ import type {
   CoderWorkload,
   CodingAudit,
   CodingIdrgBundle,
+  CodingAuditCase,
+  CodingAuditCaseDetail,
+  CodingAuditCasePayload,
+  CodingAuditSampleBatch,
+  CodingAuditSampleInput,
+  CodingAuditSampleItem,
+  CodingAuditSuggestionPage,
+  CodingCheckResult,
+  CodingCodeInput,
+  CodingMaster,
+  CodingMasterEntry,
+  CodingMasterVersion,
+  CodingKind,
   CodingSelfAudit,
   CostAnalysisBundle,
+  CostClaimMode,
+  CostClaimPage,
+  D10PackageSEP,
+  D10SyncJob,
   CreateAuditFindingPayload,
   CreateCoderWorkloadPayload,
   CreateCodingAuditPayload,
@@ -41,6 +59,7 @@ import type {
   D01SummaryData,
   D02MonthlyPoint,
   D04BPJSFilter,
+  D04BucketFilter,
   D04DetailPage,
   D04Snapshot,
   D09CostGapData,
@@ -48,10 +67,18 @@ import type {
   D12DocumentationData,
   DashboardFilter,
   DashboardSummaryBundle,
+  FraudAnalysisResult,
+  FraudEvidenceCategory,
+  SeverityPilotCategory,
+  SeverityPilotResult,
   DPJPQuery,
   DpjpQueriesBundle,
+  DpjpQueryEvidence,
   HealthResponse,
+  IDRGClaimSyncResult,
   IDRGParallelCase,
+  IDRGParallelDetail,
+  IDRGUngroupableInfo,
   KeuanganInputPayload,
   LoginRequest,
   MasterListItem,
@@ -63,6 +90,8 @@ import type {
   ResetPasswordPayload,
   RIChecklistItemValue,
   RIChecklistClaimOption,
+  RIChecklistEvidence,
+  RIChecklistResume,
   RIChecklistMissingItemMetric,
   RIChecklistSpecialCategory,
   RIChecklistStatus,
@@ -79,6 +108,7 @@ import type {
   UpdateAuditFindingPayload,
   UpdateDisputePayload,
   UpdateDPJPQueryPayload,
+  OperationalClaimOption,
   UpdatePendingPayload,
   UpdateRIChecklistPayload,
   UpdateSelfAuditPayload,
@@ -381,6 +411,7 @@ function mapD02Months(months: BackendD02MonthSeries[] | null | undefined): D02Mo
       pending_count: getCount('PENDING'),
       dispute_count: getCount('DISPUTE'),
       terkirim_count: getCount('TERKIRIM'),
+      unconfirmed_submission_count: getCount('KIRIM_BELUM_TERKONFIRMASI'),
       belum_kirim_count: getCount('BELUM_KIRIM'),
       tidak_layak_count: getCount('TIDAK_LAYAK'),
       submitted_sep: m.submitted_sep ?? 0,
@@ -394,25 +425,31 @@ function mapD02Months(months: BackendD02MonthSeries[] | null | undefined): D02Mo
 function mapD01(raw: BackendD01Result, points: D02MonthlyPoint[]): D01SummaryData {
   const totalSep = raw.total_sep ?? 0
   const submittedSep = raw.submitted_sep ?? 0
-  const belumKirimSep = Math.max(0, totalSep - submittedSep)
-  const layakSep = points.reduce((acc, p) => acc + p.layak_count, 0)
-  const disputeSep = points.reduce((acc, p) => acc + p.dispute_count, 0)
+  const totalStatus = (key: 'terkirim_count' | 'unconfirmed_submission_count' | 'belum_kirim_count'
+    | 'layak_count' | 'dispute_count' | 'tidak_layak_count') =>
+    points.reduce((sum, point) => sum + point[key], 0)
 
   return {
     total_sep: totalSep,
     total_sep_terkirim: submittedSep,
-    total_sep_belum_kirim: belumKirimSep,
+    total_sep_status_terkirim: totalStatus('terkirim_count'),
+    total_sep_kirim_belum_terkonfirmasi: totalStatus('unconfirmed_submission_count'),
+    total_sep_belum_kirim: totalStatus('belum_kirim_count'),
     total_sep_pending: raw.pending_sep ?? 0,
+    unknown_send_date_source_count: raw.unknown_send_date_source_count ?? 0,
+    pending_without_register: raw.pending_without_register ?? 0,
     ever_pending_sep: raw.ever_pending_sep ?? 0,
     ever_pending_pct: raw.ever_pending_pct ?? null,
     ever_pending_status: raw.ever_pending_status ?? 'NO_DATA',
     pending_nominal: raw.pending_nominal ?? 0,
     pending_nominal_count: raw.pending_nominal_count ?? 0,
     submitted_amount_count: raw.submitted_amount_count ?? 0,
-    total_sep_layak: layakSep,
-    total_sep_dispute: disputeSep,
+    total_sep_layak: totalStatus('layak_count'),
+    total_sep_dispute: totalStatus('dispute_count'),
+    total_sep_tidak_layak: totalStatus('tidak_layak_count'),
     total_tarif_diajukan: raw.total_tarif_diajukan ?? 0,
     total_nilai_disetujui: raw.total_nilai_disetujui ?? 0,
+    final_verification_count: raw.final_verification_count ?? 0,
     rasio_persetujuan_pct: raw.rasio_persetujuan_pct ?? null,
     rasio_pending_pct: raw.rasio_pending_pct ?? null,
     rasio_pending_status: raw.rasio_pending_status ?? 'NO_DATA',
@@ -432,7 +469,17 @@ function mapD01(raw: BackendD01Result, points: D02MonthlyPoint[]): D01SummaryDat
 }
 
 function mapD09(raw: BackendD09Result): D09CostGapData {
-  const rows = Array.isArray(raw.by_smf) ? raw.by_smf : []
+  const mapGroup = (row: BackendD09GroupMetric) => ({
+    smf_code: row.smf_code,
+    smf_label: formatSmfLabel(row.smf_code),
+    total_sep: row.total_sep ?? 0,
+    total_tarif_inacbg: row.sum_tarif_inacbg ?? 0,
+    total_biaya_riil_rs: row.sum_biaya_riil ?? 0,
+    cost_gap: row.cost_gap ?? 0,
+    cost_coverage_ratio_pct: row.cost_coverage_ratio_pct ?? null,
+    cost_gap_per_kasus: row.cost_gap_per_kasus ?? null,
+  })
+
   return {
     total_sep: raw.total_sep ?? 0,
     total_tarif_inacbg: raw.total_tarif_inacbg ?? 0,
@@ -440,15 +487,15 @@ function mapD09(raw: BackendD09Result): D09CostGapData {
     total_cost_gap: raw.total_cost_gap ?? 0,
     cost_coverage_ratio_pct: raw.cost_coverage_ratio_pct ?? null,
     cost_gap_per_kasus: raw.cost_gap_per_kasus ?? null,
-    by_smf: rows.map((row) => ({
-      smf_code: row.smf_code,
-      smf_label: formatSmfLabel(row.smf_code),
-      total_sep: row.total_sep ?? 0,
-      total_tarif_inacbg: row.sum_tarif_inacbg ?? 0,
-      total_biaya_riil_rs: row.sum_biaya_riil ?? 0,
-      cost_gap: row.cost_gap ?? 0,
-      cost_coverage_ratio_pct: row.cost_coverage_ratio_pct ?? null,
-      cost_gap_per_kasus: row.cost_gap_per_kasus ?? null,
+    missing_tariff_sep: raw.missing_tariff_sep ?? 0,
+    missing_cost_sep: raw.missing_cost_sep ?? 0,
+    missing_both_sep: raw.missing_both_sep ?? 0,
+    cost_without_tariff: raw.cost_without_tariff ?? 0,
+    tariff_without_cost: raw.tariff_without_cost ?? 0,
+    by_smf: Array.isArray(raw.by_smf) ? raw.by_smf.map(mapGroup) : [],
+    by_case_group: (raw.by_case_group ?? []).map((row) => ({
+      ...mapGroup(row),
+      ina_cbg_code: row.ina_cbg_code ?? row.kelompok_kasus ?? 'TANPA KODE',
     })),
   }
 }
@@ -645,11 +692,27 @@ export async function fetchCostAnalysis(filters: DashboardFilter): Promise<CostA
   const { data, meta } = unwrapEnvelope(res)
 
   return {
+    asOfDate: data.as_of_date,
     d09: mapD09(data.d09),
     d11: mapD11(data.d11),
     narrative: data.narrative ?? null,
     meta,
   }
+}
+
+export async function fetchCostClaimDetails(
+  filters: DashboardFilter,
+  detail: { mode: CostClaimMode; caseGroup?: string; asOfDate: string; page: number },
+  signal: AbortSignal,
+): Promise<CostClaimPage> {
+  const response = await apiGet<ApiSuccessEnvelope<CostClaimPage>>('/dashboard/cost-analysis/claims', {
+    ...buildFilterQuery(filters),
+    mode: detail.mode,
+    ina_cbg_code: detail.caseGroup,
+    as_of_date: detail.asOfDate,
+    page: detail.page,
+  }, { signal })
+  return response.data
 }
 
 export async function fetchDocumentation(filters: DashboardFilter): Promise<D12DocumentationData> {
@@ -745,15 +808,47 @@ export async function savePublicHoliday(date: string, description: string): Prom
 
 export async function fetchD04ClaimDetails(
   filters: DashboardFilter,
-  bpjs: D04BPJSFilter,
-  noSEP: string,
-  page: number,
+  detail: { bpjs: D04BPJSFilter; bucket: D04BucketFilter; noSEP: string; page: number; asOfDate?: string },
   signal: AbortSignal,
 ): Promise<D04DetailPage> {
   const result = await apiGet<ApiSuccessEnvelope<D04DetailPage>>(
     '/dashboard/pending-aging/claims',
-    { ...buildFilterQuery(filters), bpjs, page },
-    { signal, headers: noSEP ? { 'X-Claim-SEP': noSEP } : undefined },
+    { ...buildFilterQuery(filters), bpjs: detail.bpjs, bucket: detail.bucket, page: detail.page, as_of_date: detail.asOfDate },
+    { signal, headers: detail.noSEP ? { 'X-Claim-SEP': detail.noSEP } : undefined },
+  )
+  return result.data
+}
+
+export async function fetchFraudAnalysis(
+  filters: DashboardFilter,
+  threshold: number,
+  evidence: { category: FraudEvidenceCategory; smf: string; page: number } | null,
+  signal: AbortSignal,
+): Promise<FraudAnalysisResult> {
+  const result = await apiGet<ApiSuccessEnvelope<FraudAnalysisResult>>(
+    '/dashboard/fraud-analysis',
+    {
+      ...buildFilterQuery({ ...filters, jenis_rawat: 'RI' }),
+      ambang_poin: threshold,
+      rincian: evidence?.category,
+      smf_rincian: evidence?.smf || undefined,
+      page: evidence?.page,
+    },
+    { signal },
+  )
+  return result.data
+}
+
+export async function fetchSeverityPilot(
+  filters: DashboardFilter,
+  category: SeverityPilotCategory | null,
+  page: number,
+  signal: AbortSignal,
+): Promise<SeverityPilotResult> {
+  const result = await apiGet<ApiSuccessEnvelope<SeverityPilotResult>>(
+    '/dashboard/severity-pilot',
+    { ...buildFilterQuery({ ...filters, jenis_rawat: 'RI' }), kategori: category ?? undefined, page: category ? page : undefined },
+    { signal },
   )
   return result.data
 }
@@ -871,7 +966,7 @@ export async function searchPendingClaims(
 ): Promise<PendingClaimOption[]> {
   const res = await apiGet<unknown>(
     '/pendings/claim-options',
-    noSep ? undefined : buildFilterQuery(filters),
+    buildFilterQuery(filters),
     { signal, headers: noSep ? { 'X-Claim-SEP': noSep } : undefined },
   )
   return unwrapList<PendingClaimOption>(res)
@@ -929,9 +1024,32 @@ function normalizeDpjpQuery(raw: DPJPQuery): DPJPQuery {
 
 export async function listDpjpQueries(
   query?: Record<string, string | number | boolean | null | undefined>,
+  episode?: { noSep: string; signal: AbortSignal },
 ): Promise<DPJPQuery[]> {
-  const res = await apiGet<unknown>('/dpjp-queries', query)
+  const res = await apiGet<unknown>('/dpjp-queries', query, episode && {
+    signal: episode.signal,
+    headers: { 'X-Claim-SEP': episode.noSep },
+  })
   return unwrapList<DPJPQuery>(res).map(normalizeDpjpQuery)
+}
+
+export function hasDpjpAnswer(query: DPJPQuery): boolean {
+  return Boolean(query.waktu_jawab && query.jawaban_dpjp?.trim())
+}
+
+export async function searchOperationalClaims(noSep: string, signal: AbortSignal): Promise<OperationalClaimOption[]> {
+  const res = await apiGet<unknown>('/claim-options', undefined, {
+    signal, headers: { 'X-Claim-SEP': noSep },
+  })
+  return unwrapList<OperationalClaimOption>(res)
+}
+
+export async function fetchDpjpQueryEvidence(noSep: string, signal: AbortSignal): Promise<DpjpQueryEvidence> {
+  const res = await apiGet<ApiSuccessEnvelope<DpjpQueryEvidence>>('/dpjp-queries/evidence', undefined, {
+    signal,
+    headers: { 'X-Claim-SEP': noSep },
+  })
+  return res.data
 }
 
 export async function createDpjpQuery(payload: CreateDPJPQueryPayload): Promise<DPJPQuery> {
@@ -965,11 +1083,94 @@ export async function createCodingAudit(payload: CreateCodingAuditPayload): Prom
   return unwrapEnvelope(res).data
 }
 
+export async function listCodingAuditCases(tahun: number, bulan: number | null, smfCode: string, signal: AbortSignal) {
+  const res = await apiGet<unknown>('/coding-audit-cases', { tahun, bulan, smf_code: smfCode }, { signal })
+  return unwrapList<CodingAuditCase>(res)
+}
+
+export async function listCodingAuditSuggestions(tahun: number, bulan: number, smfCode: string, page: number, signal: AbortSignal) {
+  const res = await apiGet<ApiSuccessEnvelope<CodingAuditSuggestionPage>>('/coding-audit-cases/suggestions',
+    { tahun, bulan, smf_code: smfCode, page }, { signal })
+  return unwrapEnvelope(res).data
+}
+
+export async function listCodingAuditSamples(tahun: number, bulan: number, smfCode: string, signal: AbortSignal) {
+  const res = await apiGet<unknown>('/coding-audit-cases/samples', { tahun, bulan, smf_code: smfCode }, { signal })
+  return unwrapList<CodingAuditSampleBatch>(res)
+}
+
+export async function listCodingAuditSampleItems(id: number, smfCode: string, signal: AbortSignal) {
+  const res = await apiGet<unknown>(`/coding-audit-cases/samples/${id}`, { smf_code: smfCode }, { signal })
+  return unwrapList<CodingAuditSampleItem>(res)
+}
+
+export async function createCodingAuditSample(tahun: number, bulan: number, smfCode: string, payload: CodingAuditSampleInput) {
+  const query = new URLSearchParams({ tahun: String(tahun), bulan: String(bulan), smf_code: smfCode })
+  const res = await apiPost<ApiSuccessEnvelope<CodingAuditSampleBatch>>(`/coding-audit-cases/samples?${query}`, payload)
+  return unwrapEnvelope(res).data
+}
+
+export async function getCodingAuditCase(noSep: string, scope: string, signal: AbortSignal) {
+  const res = await apiGet<ApiSuccessEnvelope<CodingAuditCaseDetail>>('/coding-audit-cases/detail',
+    { smf_code: scope }, { signal, headers: { 'X-Claim-SEP': noSep } })
+  return unwrapEnvelope(res).data
+}
+
+export async function saveCodingAuditCase(noSep: string, scope: string, payload: CodingAuditCasePayload) {
+  const path = scope ? `/coding-audit-cases?smf_code=${encodeURIComponent(scope)}` : '/coding-audit-cases'
+  const res = await apiPost<ApiSuccessEnvelope<CodingAuditCase>>(path, payload, { headers: { 'X-Claim-SEP': noSep } })
+  return unwrapEnvelope(res).data
+}
+
+export async function searchCodingMaster(master: CodingMaster, kind: CodingKind | '', q: string, signal: AbortSignal) {
+  const res = await apiGet<ApiSuccessEnvelope<{ version: CodingMasterVersion; items: CodingMasterEntry[] }>>(
+    '/coding-catalog', { master, kind, q }, { signal },
+  )
+  return unwrapEnvelope(res).data
+}
+
+export async function checkCodingMaster(master: CodingMaster, codes: CodingCodeInput[], signal: AbortSignal) {
+  const res = await apiPost<ApiSuccessEnvelope<CodingCheckResult>>('/coding-catalog/check', { master, codes }, { signal })
+  return unwrapEnvelope(res).data
+}
+
+export async function fetchIDRGUngroupables(signal?: AbortSignal): Promise<IDRGUngroupableInfo[]> {
+  const res = await apiGet<
+    { items: IDRGUngroupableInfo[]; total: number }
+    | ApiSuccessEnvelope<{ items: IDRGUngroupableInfo[]; total: number }>
+  >('/coding-master/idrg-ungroupables', undefined, { signal })
+  const { data } = unwrapEnvelope(res)
+  return Array.isArray(data?.items) ? data.items : []
+}
+
+export async function getCodingResume(noSep: string, scope: string, signal: AbortSignal) {
+  const res = await apiGet<ApiSuccessEnvelope<RIChecklistResume & { read_at: string }>>(
+    '/coding-resume', { smf_code: scope }, { signal, headers: { 'X-Claim-SEP': noSep } },
+  )
+  return unwrapEnvelope(res).data
+}
+
 export async function listIdrgParallel(
   query?: Record<string, string | number | boolean | null | undefined>,
 ): Promise<IDRGParallelCase[]> {
   const res = await apiGet<unknown>('/idrg-parallel', query)
   return unwrapList<IDRGParallelCase>(res)
+}
+
+export async function fetchIdrgParallelDetail(noSep: string, signal: AbortSignal): Promise<IDRGParallelDetail> {
+  const res = await apiGet<ApiSuccessEnvelope<IDRGParallelDetail>>('/idrg-parallel/detail', undefined, {
+    signal,
+    headers: { 'X-Claim-SEP': noSep },
+  })
+  return unwrapEnvelope(res).data
+}
+
+export async function syncIdrgClaim(noSep: string, signal: AbortSignal): Promise<IDRGClaimSyncResult> {
+  const res = await apiPost<ApiSuccessEnvelope<IDRGClaimSyncResult>>('/idrg-parallel/sync', undefined, {
+    signal,
+    headers: { 'X-Claim-SEP': noSep },
+  })
+  return unwrapEnvelope(res).data
 }
 
 export async function createIdrgParallel(
@@ -1050,6 +1251,20 @@ export async function fetchAuditHrDashboard(filters: DashboardFilter): Promise<A
     narrative: data.narrative ?? null,
     meta,
   }
+}
+
+export async function fetchD10VKlaimSync(tahun: number, bulan: number, signal: AbortSignal): Promise<D10SyncJob | null> {
+  const response = await apiGet<ApiSuccessEnvelope<D10SyncJob | null>>(
+    '/reconciliations/vklaim-sync', { tahun, bulan }, { signal },
+  )
+  return response.data
+}
+
+export async function startD10VKlaimSync(tahun: number, bulan: number, items: D10PackageSEP[]): Promise<D10SyncJob> {
+  const response = await apiPost<ApiSuccessEnvelope<D10SyncJob>>(
+    '/reconciliations/vklaim-sync', { tahun, bulan, items },
+  )
+  return response.data
 }
 
 export async function listReconciliations(
@@ -1782,7 +1997,7 @@ export function importSelfAuditsXlsx(file: File): Promise<XlsxImportResult> {
 // Modul D: RI Pre-Coding Document Checklist APIs (Bonus 4 -> D12, Zero PII)
 // ---------------------------------------------------------------------------
 
-const RI_CHECKLIST_ITEM_LABELS: Readonly<
+export const RI_CHECKLIST_ITEM_LABELS: Readonly<
   Record<string, { label: string; section: 'A' | 'B1' | 'B2' | 'B3' }>
 > = {
   resume_medis_ttd: { label: 'Resume Medis lengkap & bertanda tangan DPJP', section: 'A' },
@@ -2055,6 +2270,22 @@ export async function searchRIChecklistClaims(
 export async function getRIChecklist(id: number, signal: AbortSignal): Promise<RIDocumentChecklist> {
   const res = await apiGet<ApiSuccessEnvelope<RIDocumentChecklist>>(`/ri-checklists/${id}`, undefined, { signal })
   return normalizeRIChecklistRecord(res.data)
+}
+
+export async function getRIChecklistEvidence(noSep: string, signal: AbortSignal): Promise<RIChecklistEvidence> {
+  const res = await apiGet<ApiSuccessEnvelope<RIChecklistEvidence>>('/ri-checklists/evidence', undefined, {
+    signal,
+    headers: { 'X-Claim-SEP': noSep },
+  })
+  return res.data
+}
+
+export async function getRIChecklistResume(noSep: string, signal: AbortSignal): Promise<RIChecklistResume> {
+  const res = await apiGet<ApiSuccessEnvelope<RIChecklistResume>>('/ri-checklists/resume', undefined, {
+    signal,
+    headers: { 'X-Claim-SEP': noSep },
+  })
+  return res.data
 }
 
 export async function fetchRIChecklistSummary(

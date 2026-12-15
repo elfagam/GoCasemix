@@ -173,7 +173,7 @@ flowchart LR
   - Add optional `Multiplicity int` (`json:"multiplicity,omitempty"`, default `1`) and `SettingCount int` (`json:"setting_count,omitempty"`, default `1`) fields on `coding.CodeInput`.
   - Allow `coding.ParseProcedureToken(raw string) (baseCode string, multiplicity int)` to parse `86.22+2` cleanly without rejecting `+N` in `CodingCatalogHandler.Check`, while looking up `baseCode` in `coding_master_entries` and preserving `multiplicity` in `Finding.Input`.
   - Distinguish **multiplicity** (`86.22+2` = same procedure performed 2× in 1 setting) vs **separate setting / duplication** (`86.22#86.22` = 2 distinct settings) in `Finding.Advice` (e.g., flag if `+N` exceeds clinical sanity threshold or if identical procedure appears duplicated with `#` when `+N` is expected in iDRG).
-- [ ] **Frontend (`frontend/src/lib/codingResume.ts`)**:
+- [x] **Frontend (`frontend/src/lib/codingResume.ts`)**:
   - Add `parseProcedureToken(token: string): { raw: string; base: string; multiplicity: number }` so `CodingCheckPanel.vue` and `CodingResumeAnalysisPanel.vue` preserve and display `+N` multiplicity and `#` separate-setting counts instead of silently discarding them.
 
 #### 2.3 Conditional Clinical Audit Rules 5.10.x (`backend/internal/worker/eklaim/clinical_audit.go`)
@@ -237,35 +237,35 @@ flowchart LR
 **Objective**: Surface all E-Klaim 5.10.x KRIS, top-up, ungroupable diagnostic, multiplicity, and clinical audit signals in the GoCasemix Audit Hub UI while maintaining WCAG AA contrast, responsive layout, and Zero-PII compliance.
 
 #### 4.1 TypeScript Contracts (`frontend/src/types/casemix.ts`)
-- [ ] Extend `EKlaimGroupingSummary` with optional 5.10.x fields:
+- [x] Extend `EKlaimGroupingSummary` with optional 5.10.x fields:
   - `mdc_number?: string`, `mdc_description?: string`
   - `kris_cost_weight?: string`, `sub_acute_weight?: string`, `chronic_weight?: string`, `nbr?: string`
   - `topup?: EKlaimIDRGTopupItem[]`, `topup_total_tariff?: number`
   - `ungroupable_reason_code?: string`
-- [ ] Add `EKlaimIDRGTopupItem`, `EKlaimIDRGTopupOption`, `IDRGUngroupableInfo`, `EKlaimClinicalIndicators`, and `EKlaimAuditFlag` interfaces.
-- [ ] Extend `EKlaimCodingDetail` with optional `clinical?: EKlaimClinicalIndicators` and `audit_flags?: EKlaimAuditFlag[]`.
-- [ ] Extend `CodingCodeInput` with optional `multiplicity?: number` and `setting_count?: number`.
+- [x] Add `EKlaimIDRGTopupItem`, `EKlaimIDRGTopupOption`, `IDRGUngroupableInfo`, `EKlaimClinicalIndicators`, and `EKlaimAuditFlag` interfaces.
+- [x] Extend `EKlaimCodingDetail` with optional `clinical?: EKlaimClinicalIndicators` and `audit_flags?: EKlaimAuditFlag[]`.
+- [x] Extend `CodingCodeInput` with optional `multiplicity?: number` and `setting_count?: number`.
 
 #### 4.2 `KodingIdrgView.vue` Upgrade (`frontend/src/views/KodingIdrgView.vue`)
-- [ ] **iDRG KRIS & Cost-Weight Metric Strip**:
+- [x] **iDRG KRIS & Cost-Weight Metric Strip**:
   - In the *"Hasil iDRG dari E-Klaim"* card, render a clean `<dl>` grid showing:
     - `Cost Weight` (`cost_weight`)
     - `KRIS Cost Weight` (`kris_cost_weight`, when present)
     - `Total Cost Weight` (`total_cost_weight`)
     - `Tarif Simulasi iDRG` (`formatRupiah(tarif_idrg_simulasi)`) & `NBR` (`nbr`, if present)
-- [ ] **Top-Up Breakdown Table (`topup[]`)**:
+- [x] **Top-Up Breakdown Table (`topup[]`)**:
   - Render collapsible/compact table when `coding?.idrg?.topup?.length > 0` showing: `Kode`, `Deskripsi`, `Tipe`, `Qty`, `Cost Weight`, `Tarif` (`formatRupiah`), and total row (`topup_total_tariff`).
-- [ ] **17 Ungroupable Hints Card**:
+- [x] **17 Ungroupable Hints Card**:
   - When `coding?.idrg?.state === 'UNGROUPABLE'`, replace the single-line rose text with an actionable diagnostic callout displaying:
     - Kode `36xxxxx` + Judul Kategori
     - **Penyebab** (`cause`)
     - **Rekomendasi Perbaikan** (`recommendation`) & chip kode pendamping (`suggested_companion_codes`, e.g., `Z37.*`, `P00–P96`)
-- [ ] **Clinical & SITB Audit Badges**:
+- [x] **Clinical & SITB Audit Badges**:
   - Render compact severity-coded badges (`CRITICAL` rose, `WARNING` amber, `INFO` slate) for `coding?.audit_flags` (SITB TB, HD Dializer/Darah, Stroke Alteplase, Neonate APGAR, Persalinan/SHK, Upgrade Class `vvip`/Kelas 3) with expandable `action_hint`.
 
 #### 4.3 `CodingCheckPanel.vue` & `codingResume.ts` Upgrade
-- [ ] Preserve and display procedure multiplicity (`+N`, e.g. `86.22 ×2`) and separate-setting count (`#`, e.g. `2 setting`) in `CodingCheckPanel.vue` findings without stripping `+N` before sending to `/api/v1/coding-master/check`.
-- [ ] Display backend multiplicity/setting advice and any active clinical audit hints alongside master validation results.
+- [x] Preserve and display procedure multiplicity (`+N`, e.g. `86.22 ×2`) and separate-setting count (`#`, e.g. `2 setting`) in `CodingCheckPanel.vue` findings without stripping `+N` before sending to `/api/v1/coding-master/check`.
+- [x] Display backend multiplicity/setting advice and any active clinical audit hints alongside master validation results.
 
 ---
 

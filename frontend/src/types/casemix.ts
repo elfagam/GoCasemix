@@ -16,6 +16,7 @@ export type RoleCode =
   | 'VERIFIKATOR'
   | 'KEUANGAN'
   | 'SPI'
+  | 'DPJP'
 
 export type ClaimStatus =
   | 'BELUM_KIRIM'
@@ -53,8 +54,10 @@ export type TabRouteName =
   | 'pending-umur'
   | 'koding-idrg'
   | 'query-dpjp'
+  | 'inbox-dpjp'
   | 'biaya-rekonsiliasi'
   | 'audit-sdm'
+  | 'analisa-fraud'
   | 'users'
 
 export interface ApiMeta {
@@ -183,7 +186,9 @@ export interface MasterListItem {
 export interface BackendD01Result {
   total_sep: number
   submitted_sep: number
+  unknown_send_date_source_count: number
   pending_sep: number
+  pending_without_register: number
   ever_pending_sep: number
   ever_pending_pct: number | null
   ever_pending_status: MetricTargetStatus
@@ -192,6 +197,7 @@ export interface BackendD01Result {
   submitted_amount_count: number
   total_tarif_diajukan: number
   total_nilai_disetujui: number
+  final_verification_count: number
   rasio_persetujuan_pct: number | null
   rasio_pending_pct: number | null
   rasio_pending_status: MetricTargetStatus
@@ -239,6 +245,7 @@ export interface BackendSummaryPayload {
 
 export interface BackendD09GroupMetric {
   smf_code: string
+  ina_cbg_code?: string
   kelompok_kasus?: string
   total_sep: number
   sum_tarif_inacbg: number
@@ -248,7 +255,15 @@ export interface BackendD09GroupMetric {
   cost_gap_per_kasus: number | null
 }
 
-export interface BackendD09Result {
+export interface D09Completeness {
+  missing_tariff_sep: number
+  missing_cost_sep: number
+  missing_both_sep: number
+  cost_without_tariff: number
+  tariff_without_cost: number
+}
+
+export interface BackendD09Result extends Partial<D09Completeness> {
   total_sep: number
   total_tarif_inacbg: number
   total_biaya_riil: number
@@ -279,6 +294,7 @@ export interface BackendD11Result {
 }
 
 export interface BackendCostAnalysisPayload {
+  as_of_date?: string
   d09: BackendD09Result
   d11: BackendD11Result
   narrative: NarrativePayload | null
@@ -314,8 +330,12 @@ export interface BackendDocumentationPayload {
 export interface D01SummaryData {
   total_sep: number
   total_sep_terkirim: number
+  total_sep_status_terkirim: number
+  total_sep_kirim_belum_terkonfirmasi: number
   total_sep_belum_kirim: number
   total_sep_pending: number
+  unknown_send_date_source_count: number
+  pending_without_register: number
   ever_pending_sep: number
   ever_pending_pct: number | null
   ever_pending_status: MetricTargetStatus
@@ -324,8 +344,10 @@ export interface D01SummaryData {
   submitted_amount_count: number
   total_sep_layak: number
   total_sep_dispute: number
+  total_sep_tidak_layak: number
   total_tarif_diajukan: number
   total_nilai_disetujui: number
+  final_verification_count: number
   rasio_persetujuan_pct: number | null
   rasio_pending_pct: number | null
   rasio_pending_status: MetricTargetStatus
@@ -353,6 +375,7 @@ export interface D02MonthlyPoint {
   pending_count: number
   dispute_count: number
   terkirim_count: number
+  unconfirmed_submission_count: number
   belum_kirim_count: number
   tidak_layak_count: number
   submitted_sep: number
@@ -385,7 +408,11 @@ export interface D09SmfCostRow {
   cost_gap_per_kasus: number | null
 }
 
-export interface D09CostGapData {
+export interface D09CaseGroupRow extends D09SmfCostRow {
+  ina_cbg_code: string
+}
+
+export interface D09CostGapData extends D09Completeness {
   total_sep: number
   total_tarif_inacbg: number
   total_biaya_riil_rs: number
@@ -393,6 +420,7 @@ export interface D09CostGapData {
   cost_coverage_ratio_pct: number | null
   cost_gap_per_kasus: number | null
   by_smf: D09SmfCostRow[]
+  by_case_group: D09CaseGroupRow[]
 }
 
 /** D11 — ALOS, LOS Panjang (> 10 Hari) & Readmisi <= 30 Hari (RI) */
@@ -418,7 +446,28 @@ export interface D11LosReadmisiData {
   by_smf: D11SmfLosRow[]
 }
 
+export type CostClaimMode = 'cost_gap' | 'long_los' | 'readmission'
+
+export interface CostClaimDetail {
+  no_sep: string
+  tgl_pulang: string
+  jenis_rawat: 'RI' | 'RJ'
+  smf_code: string
+  ina_cbg_code: string
+  status_klaim: string
+  tarif_inacbg: number
+  biaya_riil_rs: number
+  los_hari: number
+}
+
+export interface CostClaimPage {
+  items: CostClaimDetail[]
+  total: number
+  page_size: number
+}
+
 export interface CostAnalysisBundle {
+  asOfDate?: string
   d09: D09CostGapData
   d11: D11LosReadmisiData
   narrative: NarrativePayload | null
@@ -596,10 +645,13 @@ export interface D04Result {
 }
 
 export type D04BPJSFilter = '' | 'RECORDED' | 'UNMATCHED'
+export type D04BucketFilter = '' | AgingBucket
 
 export interface D04ClaimDetail {
   no_sep: string
   tgl_pulang: string
+  umur_hari: number
+  bucket: AgingBucket
   jenis_rawat: string
   smf_code: string
   status_klaim: ClaimStatus
@@ -610,6 +662,7 @@ export interface D04ClaimDetail {
 
 export interface D04DetailPage {
   items: D04ClaimDetail[]
+  as_of_date: string
   recorded: number
   unmatched: number
   page: number
@@ -702,6 +755,81 @@ export interface D07Result {
   matrix: D07MatrixCell[]
 }
 
+export type SeverityPilotCategory = 'III' | 'TANPA_SEVERITY'
+
+export type FraudEvidenceCategory = 'severity_iii' | 'readmisi' | 'severity_belum_valid'
+
+export type FraudSignal =
+  | 'DATA_BELUM_CUKUP'
+  | 'TELAAH_INDIKATIF'
+  | 'PEMBANDING_INDIKATIF'
+  | 'PERLU_TELAAH'
+  | 'DALAM_AMBANG'
+
+export interface FraudCohort {
+  total_ri: number
+  ri_terkirim: number
+  severity_iii: number
+  severity_tercatat: number
+  severity_rekonstruksi: number
+  severity_belum_valid: number
+  severity_konflik: number
+  severity_iii_pct: number | null
+  kandidat_readmisi: number
+  kandidat_readmisi_pct: number | null
+}
+
+export interface FraudComparison {
+  bulan_pilihan: FraudCohort
+  periode_pembanding: FraudCohort
+  bulan_pembanding_tersedia: number
+  selisih_poin: number | null
+  sinyal: FraudSignal
+}
+
+export interface FraudAnalysisResult extends FraudComparison {
+  waktu_data_wita: string
+  ambang_poin: number
+  tren_bulanan: (FraudCohort & { bulan: number })[]
+  per_smf: (FraudComparison & { smf_code: string })[]
+  rincian?: {
+    items: {
+      no_sep: string
+      tgl_pulang: string
+      smf_code: string
+      ina_cbg_code: string
+      severity_inacbg: string
+      sumber_severity: 'TERCATAT' | 'DARI_KODE' | 'KONFLIK' | 'BELUM_VALID'
+      status_klaim: string
+      hari_sejak_pulang_terakhir: number | null
+    }[]
+    total: number
+    page: number
+    page_size: number
+  }
+}
+
+export interface SeverityPilotResult {
+  ri_tercatat: number
+  ri_sudah_kirim: number
+  severity_terisi: number
+  severity_iii: number
+  tanpa_severity_valid: number
+  severity_iii_pct: number | null
+  rincian?: {
+    items: {
+      no_sep: string
+      tgl_pulang: string
+      ina_cbg_code: string
+      severity_inacbg: string
+      status_klaim: string
+    }[]
+    total: number
+    page: number
+    page_size: number
+  }
+}
+
 export interface BackendCodingIdrgPayload {
   enable_idrg: boolean
   d05: D05Result
@@ -734,6 +862,29 @@ export type DPJPQueryFormat =
   | 'FORMAT_A_TIDAK_SPESIFIK'
   | 'FORMAT_B_TEMUAN_TANPA_DIAGNOSIS'
   | 'FORMAT_C_BERTENTANGAN'
+
+export interface DpjpFormatASuggestion {
+  code: string
+  diagnosis: string
+  reason: string
+}
+
+interface DpjpEvidenceEvaluation {
+  message: string
+  fact?: string
+}
+
+export interface DpjpQueryEvidence {
+  suggestions: DpjpFormatASuggestion[]
+  format_b: DpjpEvidenceEvaluation
+  format_c: DpjpEvidenceEvaluation
+}
+
+export interface DpjpEvidenceChoice {
+  id: string
+  format: DPJPQueryFormat
+  fact: string
+}
 
 export interface D08FormatMetric {
   format_query: DPJPQueryFormat | string
@@ -823,6 +974,7 @@ export interface PendingClaimOption {
   smf_code: string
   status_klaim: string
   nilai_diajukan: number | null
+  has_register: boolean
 }
 
 export interface CreatePendingPayload {
@@ -899,7 +1051,18 @@ export interface UpdateDisputePayload {
   tingkat?: DisputeTingkat
 }
 
-export interface DPJPQuery {
+export type DPJPResponseOutcome = 'DIPERBAIKI_DI_KHANZA' | 'TIDAK_PERLU_KOREKSI'
+
+export interface DPJPAssignment {
+  dpjp_user_id?: number
+  dpjp_khanza_code?: string
+  dpjp_assigned_at?: string
+  dpjp_sent_at?: string
+  dpjp_opened_at?: string
+  dpjp_response?: DPJPResponseOutcome
+}
+
+export interface DPJPQuery extends DPJPAssignment {
   id: number
   no_sep: string
   waktu_query: string
@@ -917,14 +1080,19 @@ export interface DPJPQuery {
   durasi_jam?: number | null
   tepat_waktu_48j?: boolean | null
   outside_period?: boolean
+  parent_query_id?: number
+  follow_up_query_id?: number
+  jenis_rawat?: 'RI' | 'RJ'
+  latest_verification?: DPJPVerificationSummary
   created_at?: string
   updated_at?: string
 }
 
 export interface CreateDPJPQueryPayload {
+  parent_query_id?: number
   no_sep: string
   waktu_query: string
-  smf_code: string
+  smf_code?: string
   kode_dpjp: string
   isu: string
   format_query?: DPJPQueryFormat | null
@@ -933,8 +1101,39 @@ export interface CreateDPJPQueryPayload {
   etika_netral_confirmed?: boolean
 }
 
-export interface UpdateDPJPQueryPayload {
+export type DPJPVerificationOutcome =
+  | 'KOREKSI_TERVERIFIKASI'
+  | 'ALASAN_TANPA_KOREKSI_DITERIMA'
+  | 'PERLU_KLARIFIKASI'
+
+export interface DPJPVerificationSummary {
+  id: number
+  hasil: DPJPVerificationOutcome
+  waktu_verifikasi: string
+}
+
+export type DPJPVerificationEvidence = 'KHANZA' | 'RESPONS_DPJP' | 'BELUM_TERSEDIA'
+
+export interface DPJPVerification extends DPJPVerificationSummary {
+  sumber_bukti: DPJPVerificationEvidence
+  bagian_dokumen?: string
+  referensi_bukti?: string
+  catatan?: string
   waktu_jawab: string
+  verifier_name: string
+}
+
+export interface OperationalClaimOption {
+  no_sep: string
+  smf_code: string
+  jenis_rawat: 'RI' | 'RJ'
+  tgl_pulang: string
+  kode_dpjp: string
+  ri_checklist_id?: number
+}
+
+export interface UpdateDPJPQueryPayload {
+  waktu_jawab?: string
   kode_berubah: boolean
   jawaban_dpjp?: string | null
 }
@@ -951,6 +1150,88 @@ export interface CodingAudit {
   kesalahan_utama?: string | null
   created_at?: string
   updated_at?: string
+  sumber?: 'MANUAL' | 'SEP'
+  dampak_belum_dinilai?: number | null
+}
+
+export type CodingAuditOutcome = 'DRAFT' | 'BENAR' | 'PERLU_KOREKSI'
+export type CodingAuditPurpose = 'RUTIN_MANUAL' | 'PRIORITAS' | 'SAMPEL_RUTIN'
+
+export interface CodingAuditCasePayload {
+  tujuan: CodingAuditPurpose
+  kode_koder: string
+  hasil: CodingAuditOutcome
+  catatan: string
+  tarif_awal: number | null
+  tarif_koreksi: number | null
+  versi_grouper: string
+}
+
+export interface CodingAuditCase extends CodingAuditCasePayload {
+  sampel_rutin: boolean
+  masuk_d05: boolean
+  id: number
+  no_sep: string
+  tahun: number
+  bulan: number
+  smf_code: string
+  jenis_rawat: JenisRawat
+  tgl_pulang: string
+  updated_at: string
+}
+
+export interface CodingAuditCaseDetail extends Omit<IDRGParallelDetail, 'can_sync_eklaim'> {
+  sampel_rutin: boolean
+  kode_koder: string
+  audit: CodingAuditCase | null
+}
+
+export type CodingAuditReason =
+  | 'PENDING_KODING' | 'INA_CBG_UNGROUPABLE' | 'IDRG_UNGROUPABLE'
+  | 'DIAGNOSIS_UTAMA_TIDAK_VALID' | 'POSISI_DIAGNOSIS_UTAMA'
+  | 'SEVERITY_TURUN' | 'PERLU_SINKRONISASI'
+
+export interface CodingAuditSuggestion {
+  no_sep: string
+  tgl_pulang: string
+  jenis_rawat: JenisRawat
+  smf_code: string
+  kode_koder: string
+  sampel_rutin: boolean
+  reasons: CodingAuditReason[]
+}
+
+export interface CodingAuditSuggestionPage {
+  items: CodingAuditSuggestion[]
+  total: number
+  as_of: string
+  page: number
+  page_size: number
+}
+
+export interface CodingAuditSampleInput {
+  mulai: string
+  sampai: string
+  kuota_per_koder: number
+}
+
+export interface CodingAuditSampleBatch extends CodingAuditSampleInput {
+  id: number
+  tahun: number
+  bulan: number
+  smf_code: string
+  kandidat: number
+  koder: number
+  terpilih: number
+  terverifikasi: number
+}
+
+export interface CodingAuditSampleItem {
+  no_sep: string
+  tgl_pulang: string
+  jenis_rawat: JenisRawat
+  kode_koder: string
+  hasil: CodingAuditOutcome | ''
 }
 
 export interface CreateCodingAuditPayload {
@@ -964,23 +1245,227 @@ export interface CreateCodingAuditPayload {
   kesalahan_utama?: string
 }
 
-export interface IDRGParallelCase {
-  id: number
-  no_sep: string
+export type IDRGParallelStatus = 'DRAFT' | 'READY'
+
+export interface IDRGGrouping {
   idrg_code: string
-  severity_idrg: SeverityLevel
-  tarif_idrg_simulasi: number
+  severity_idrg: SeverityLevel | ''
+  tarif_idrg_simulasi: number | null
+}
+
+interface IDRGParallelBaseline {
+  no_sep: string
+  smf_code: string
+  jenis_rawat: JenisRawat
+  tgl_pulang: string
+  ina_cbg_code: string
+  severity_inacbg: string
+  tarif_inacbg: number
+}
+
+export interface IDRGParallelCase extends IDRGParallelBaseline, IDRGGrouping {
+  id: number
+  status: IDRGParallelStatus
   penyebab_beda?: PenyebabBedaIDRG | null
   catatan?: string | null
   created_at?: string
   updated_at?: string
 }
 
-export interface CreateIDRGParallelPayload {
+export type CodingMaster = 'IDRG' | 'INA_CBG'
+export type CodingKind = 'DIAGNOSIS' | 'PROCEDURE' | 'MORPHOLOGY'
+
+export interface CodingMasterVersion {
+  master: CodingMaster
+  version: string
+  row_count: number
+}
+
+export interface CodingMasterEntry {
+  code: string
+  kind: CodingKind
+  label: string
+  valid: boolean
+  primary: boolean | null
+  asterisk: boolean
+  im: boolean
+}
+
+export interface CodingCodeInput {
+  code: string
+  kind: CodingKind
+  primary: boolean
+  multiplicity?: number
+  setting_count?: number
+}
+
+export interface CodingCheckResult {
+  versions: Partial<Record<CodingMaster, CodingMasterVersion>>
+  findings: {
+    input: CodingCodeInput
+    idrg: CodingMasterEntry | null
+    ina_cbg: CodingMasterEntry | null
+    advice: string[]
+  }[]
+}
+
+export interface EKlaimIDRGTopupOption {
+  code: string
+  description?: string
+  type?: string
+  cost_weight?: string
+  tariff?: number
+}
+
+export interface EKlaimIDRGTopupItem {
+  code: string
+  description?: string
+  type?: string
+  qty?: number
+  cost_weight?: string
+  tariff?: number
+  topup_options?: EKlaimIDRGTopupOption[]
+}
+
+export interface IDRGUngroupableInfo {
+  code: string
+  family?: string
+  title: string
+  cause: string
+  recommendation: string
+  suggested_companion_codes?: string[]
+}
+
+export interface EKlaimVentilatorSummary {
+  use_ind: number
+  duration_hours?: number
+}
+
+export interface EKlaimAPGARScore {
+  appearance?: number
+  pulse?: number
+  grimace?: number
+  activity?: number
+  respiration?: number
+}
+
+export interface EKlaimAPGARSummary {
+  menit_1?: EKlaimAPGARScore
+  menit_5?: EKlaimAPGARScore
+}
+
+export interface EKlaimPersalinanSummary {
+  usia_kehamilan?: number
+  gravida?: number
+  partus?: number
+  abortus?: number
+  onset_kontraksi?: string
+  delivery_count?: number
+  shk_spesimen_ambil?: string
+  shk_lokasi?: string
+  shk_alasan?: string
+}
+
+export interface EKlaimTarifRSBreakdown {
+  prosedur_non_bedah?: number
+  prosedur_bedah?: number
+  konsultasi?: number
+  tenaga_ahli?: number
+  keperawatan?: number
+  penunjang?: number
+  radiologi?: number
+  laboratorium?: number
+  pelayanan_darah?: number
+  rehabilitasi?: number
+  kamar?: number
+  rawat_intensif?: number
+  obat?: number
+  obat_kronis?: number
+  obat_kemoterapi?: number
+  alkes?: number
+  bmhp?: number
+  sewa_alat?: number
+  total_tarif_rs?: number
+}
+
+export interface EKlaimClinicalIndicators {
+  alteplase_ind?: number
+  kantong_darah?: number
+  dializer_single_use?: number
+  upgrade_class_ind?: number
+  upgrade_class_class?: string
+  upgrade_class_payor?: string
+  kelas_rawat?: string
+  ventilator?: EKlaimVentilatorSummary
+  apgar?: EKlaimAPGARSummary
+  persalinan?: EKlaimPersalinanSummary
+  tarif_rs?: EKlaimTarifRSBreakdown
+  sitb_no_register_present?: boolean
+  sitb_validated?: boolean
+  umur_hari?: number
+}
+
+export type EKlaimAuditSeverity = 'INFO' | 'WARNING' | 'CRITICAL'
+
+export interface EKlaimAuditFlag {
+  code: string
+  severity: EKlaimAuditSeverity
+  category: string
+  message: string
+  action_hint?: string
+}
+
+export interface EKlaimGroupingSummary {
+  code: string
+  description?: string
+  state: 'AVAILABLE' | 'UNGROUPABLE'
+  upstream_state?: string
+  version?: string
+  tariff?: number
+  severity?: string
+  cost_weight?: string
+  total_cost_weight?: string
+  mdc_number?: string
+  mdc_description?: string
+  kris_cost_weight?: string
+  sub_acute_weight?: string
+  chronic_weight?: string
+  nbr?: string
+  topup?: EKlaimIDRGTopupItem[]
+  topup_total_tariff?: number
+  ungroupable_reason_code?: string
+}
+
+export interface EKlaimCodingDetail {
+  read_at: string
+  idrg_diagnoses?: string
+  idrg_procedures?: string
+  ina_cbg_diagnoses?: string
+  ina_cbg_procedures?: string
+  idrg?: EKlaimGroupingSummary
+  ina_cbg?: EKlaimGroupingSummary
+  clinical?: EKlaimClinicalIndicators
+  audit_flags?: EKlaimAuditFlag[]
+}
+
+export interface IDRGParallelDetail extends IDRGParallelBaseline {
+  record: IDRGParallelCase | null
+  eklaim: (IDRGGrouping & { synced_at: string }) | null
+  can_sync_eklaim: boolean
+  coding: EKlaimCodingDetail | null
+  audit_flags?: EKlaimAuditFlag[]
+  ungroupable_info?: IDRGUngroupableInfo | null
+}
+
+export interface IDRGClaimSyncResult {
+  status: 'SYNCED' | 'NO_RESULT' | 'CLAIM_NOT_FOUND' | 'UNGROUPABLE'
+  eklaim: IDRGParallelDetail['eklaim']
+  coding: EKlaimCodingDetail | null
+}
+
+export interface CreateIDRGParallelPayload extends IDRGGrouping {
   no_sep: string
-  idrg_code: string
-  severity_idrg: SeverityLevel
-  tarif_idrg_simulasi: number
+  status: IDRGParallelStatus
   penyebab_beda?: PenyebabBedaIDRG | null
   catatan?: string
 }
@@ -1018,6 +1503,7 @@ export interface CodingSelfAudit {
   cek_ds_berbukti: SelfAuditAnswer
   cek_ds_tidak_terlewat: SelfAuditAnswer
   cek_spesifik_query: SelfAuditAnswer
+  dpjp_query_id?: number | null
   cek_kamus_im_benar: SelfAuditAnswer
   cek_prosedur_sesuai: SelfAuditAnswer
   cek_berkas_lengkap: SelfAuditAnswer
@@ -1040,6 +1526,7 @@ export interface CreateSelfAuditPayload {
   cek_ds_berbukti: SelfAuditAnswer
   cek_ds_tidak_terlewat: SelfAuditAnswer
   cek_spesifik_query: SelfAuditAnswer
+  dpjp_query_id?: number | null
   cek_kamus_im_benar: SelfAuditAnswer
   cek_prosedur_sesuai: SelfAuditAnswer
   cek_berkas_lengkap: SelfAuditAnswer
@@ -1058,6 +1545,7 @@ export interface UpdateSelfAuditPayload {
   cek_ds_berbukti?: SelfAuditAnswer
   cek_ds_tidak_terlewat?: SelfAuditAnswer
   cek_spesifik_query?: SelfAuditAnswer
+  dpjp_query_id?: number | null
   cek_kamus_im_benar?: SelfAuditAnswer
   cek_prosedur_sesuai?: SelfAuditAnswer
   cek_berkas_lengkap?: SelfAuditAnswer
@@ -1114,6 +1602,24 @@ export interface RIChecklistClaimOption {
   is_resume_24_jam: boolean | null
   resume_signed_at: string | null
   checklist_id?: number
+}
+
+export interface RIChecklistEvidence {
+  status: 'TERSEDIA' | 'EPISODE_TIDAK_DITEMUKAN' | 'SUMBER_GAGAL' | 'SUMBER_TIDAK_TERSEDIA'
+  kelas_rawat?: 'KELAS_1' | 'KELAS_2' | 'KELAS_3'
+  tgl_masuk?: string
+  discharged_at?: string
+  discharge_status?: 'VALID' | 'BELUM_ADA' | 'MASA_DEPAN' | 'SEBELUM_MASUK'
+  resume_found?: boolean
+  resume_signed_at?: string
+  resume_timing?: 'TEPAT_WAKTU' | 'TERLAMBAT' | 'PULANG_BELUM_VALID' | 'TANDA_TANGAN_BELUM_ADA' | 'BUKTI_TIDAK_KONSISTEN'
+}
+
+export interface RIChecklistResume {
+  kode_dokter?: string
+  fields: Array<{ label: string; text: string }>
+  diagnoses: Array<{ code: string; name: string }>
+  procedures: Array<{ code: string; name: string }>
 }
 
 export interface RIDocumentChecklist {
@@ -1287,6 +1793,46 @@ export interface ReconciliationRecord {
   items?: ReconciliationItem[]
   created_at?: string
   updated_at?: string
+}
+
+export interface D10PackageSEP {
+  sep: string
+  jenis: 'RI' | 'RJ'
+  nominal?: number
+}
+
+export interface D10SyncRow extends D10PackageSEP {
+  padanan: 'COCOK' | 'TIDAK_ADA_DI_GOCASEMIX' | 'PERIODE_ATAU_JENIS_BERBEDA' | 'TIDAK_ADA_DI_VKLAIM'
+  status_sebelumnya?: string
+  pengajuan_sebelumnya?: number
+  persetujuan_sebelumnya?: number
+  status_vk?: string
+  pengajuan_vk?: number
+  persetujuan_vk?: number
+  berubah: boolean
+  selisih_pengajuan: boolean
+}
+
+export interface D10SyncGroup {
+  jenis_rawat: 'RI' | 'RJ'
+  total: number
+  cocok: number
+  layak: number
+  layak_nominal_kosong: number
+  pengajuan_layak: number
+  persetujuan_layak: number
+  status: Record<string, number>
+}
+
+export interface D10SyncJob {
+  id: number
+  tahun: number
+  bulan: number
+  status: 'QUEUED' | 'RUNNING' | 'SUCCESS' | 'FAILED'
+  progress: { days_done: number; days_total: number; matched: number }
+  error_message?: string
+  finished_at?: string
+  report?: { groups: D10SyncGroup[]; rows: D10SyncRow[] }
 }
 
 export interface ReconciliationDraftItemInput {
@@ -1464,7 +2010,7 @@ export interface AuditHrBundle {
 }
 
 // ---------------------------------------------------------------------------
-// User Management & Self-Service Password DTOs (Zero PII, Zero password_hash)
+// User Management & Self-Service Password DTOs
 // ---------------------------------------------------------------------------
 
 export interface UserItem {
@@ -1475,6 +2021,9 @@ export interface UserItem {
   role_code: RoleCode
   smf_code: string | null
   kode_koder: string | null
+  kode_dokter_khanza?: string | null
+  whatsapp_number?: string
+  whatsapp_verified_at?: string
   is_active: boolean
   frm024_ref: string | null
   last_login_at: string | null
@@ -1511,6 +2060,9 @@ export interface CreateUserPayload {
   employee_code?: string | null
   smf_code?: string | null
   kode_koder?: string | null
+  kode_dokter_khanza?: string | null
+  whatsapp_number?: string
+  whatsapp_verified?: boolean
   frm024_ref?: string | null
   is_active?: boolean
 }
@@ -1521,6 +2073,9 @@ export interface UpdateUserPayload {
   role_code?: RoleCode
   smf_code?: string | null
   kode_koder?: string | null
+  kode_dokter_khanza?: string | null
+  whatsapp_number?: string
+  whatsapp_verified?: boolean
   is_active?: boolean
   frm024_ref?: string | null
   last_access_review_at?: string | null
