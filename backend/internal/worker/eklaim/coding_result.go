@@ -17,6 +17,7 @@ type ClaimCoding struct {
 	IDRG             *GroupingSummary    `json:"idrg,omitempty"`
 	INACBG           *GroupingSummary    `json:"ina_cbg,omitempty"`
 	Clinical         *ClinicalIndicators `json:"clinical,omitempty"`
+	AuditFlags       []ClinicalAuditFlag `json:"audit_flags,omitempty"`
 }
 
 // IDRGTopupItem represents a single E-Klaim 5.10.x iDRG top-up breakdown entry.
@@ -163,7 +164,8 @@ func (ci *ClinicalIndicators) Empty() bool {
 
 func (c ClaimCoding) Empty() bool {
 	return c.IDRGDiagnoses == nil && c.IDRGProcedures == nil && c.INACBGDiagnoses == nil &&
-		c.INACBGProcedures == nil && c.IDRG == nil && c.INACBG == nil && c.Clinical.Empty()
+		c.INACBGProcedures == nil && c.IDRG == nil && c.INACBG == nil &&
+		c.Clinical.Empty() && len(c.AuditFlags) == 0
 }
 
 // Merge retains fields omitted in a partial response. A present empty code list clears it.
@@ -188,6 +190,9 @@ func (c ClaimCoding) Merge(next ClaimCoding) ClaimCoding {
 	}
 	if next.Clinical != nil && !next.Clinical.Empty() {
 		c.Clinical = next.Clinical
+	}
+	if len(next.AuditFlags) > 0 {
+		c.AuditFlags = append([]ClinicalAuditFlag(nil), next.AuditFlags...)
 	}
 	return c
 }

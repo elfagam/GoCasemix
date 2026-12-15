@@ -431,6 +431,8 @@ func (a *LiveAdapter) GetClaimData(ctx context.Context, noSEP string) (*EKlaimGr
 		}
 	}
 
+	res.Coding.AuditFlags = EvaluateClinicalAuditFlags(*res)
+
 	return res, nil
 }
 

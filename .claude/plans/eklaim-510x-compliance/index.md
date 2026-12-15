@@ -144,7 +144,7 @@ flowchart LR
 **Objective**: Build deterministic, table-driven backend domain modules for (a) the 17 official iDRG `36xxxxx` ungroupable/unrelated codes with root-cause explanations and corrective guidance, (b) preservation of iDRG procedure multiplicity (`+N`) and setting (`#`/duplication) semantics, and (c) conditional 5.10.x clinical audit rules.
 
 #### 2.1 Katalog 17 Kode Ungroupable / Unrelated iDRG (`backend/internal/worker/eklaim/ungroupable.go`)
-- [ ] Implement `LookupIDRGUngroupable(code string) (UngroupableInfo, bool)` and `AllIDRGUngroupables() []UngroupableInfo` covering all **17 official E-Klaim 5.10.x `36xxxxx` codes (Dokumen Resmi PDF Kemenkes 5.10.x, hal. 61–62)**:
+- [x] Implement `LookupIDRGUngroupable(code string) (UngroupableInfo, bool)` and `AllIDRGUngroupables() []UngroupableInfo` covering all **17 official E-Klaim 5.10.x `36xxxxx` codes (Dokumen Resmi PDF Kemenkes 5.10.x, hal. 61–62)**:
 
 | # | Kode iDRG | Judul Resmi E-Klaim 5.10.x | Penyebab Utama | Rekomendasi Perbaikan & Kode Pendamping |
 |---|---|---|---|---|
@@ -169,7 +169,7 @@ flowchart LR
   - Note: Keep `InvalidIDRGCode(code)` returning `true` for any 7-digit `36[0-9]{5}` code as a safety net, while `LookupIDRGUngroupable(code)` resolves exact codes first (including both `3612011` and `3612031`) and pattern families (`36000.9`, `36001.9`, `36002.9`, `36003.9`) second, returning a structured `UngroupableInfo{Code, Family, Title, Cause, Recommendation, SuggestedCompanionCodes []string}`.
 
 #### 2.2 Multiplicity (`+N`) & Setting (`#`/Duplication) Preservation (`backend/internal/coding/`, `frontend/src/lib/codingResume.ts`)
-- [ ] **Backend (`backend/internal/coding/catalog.go`, `backend/internal/handler/coding_catalog.go`)**:
+- [x] **Backend (`backend/internal/coding/catalog.go`, `backend/internal/handler/coding_catalog.go`)**:
   - Add optional `Multiplicity int` (`json:"multiplicity,omitempty"`, default `1`) and `SettingCount int` (`json:"setting_count,omitempty"`, default `1`) fields on `coding.CodeInput`.
   - Allow `coding.ParseProcedureToken(raw string) (baseCode string, multiplicity int)` to parse `86.22+2` cleanly without rejecting `+N` in `CodingCatalogHandler.Check`, while looking up `baseCode` in `coding_master_entries` and preserving `multiplicity` in `Finding.Input`.
   - Distinguish **multiplicity** (`86.22+2` = same procedure performed 2× in 1 setting) vs **separate setting / duplication** (`86.22#86.22` = 2 distinct settings) in `Finding.Advice` (e.g., flag if `+N` exceeds clinical sanity threshold or if identical procedure appears duplicated with `#` when `+N` is expected in iDRG).
@@ -177,7 +177,7 @@ flowchart LR
   - Add `parseProcedureToken(token: string): { raw: string; base: string; multiplicity: number }` so `CodingCheckPanel.vue` and `CodingResumeAnalysisPanel.vue` preserve and display `+N` multiplicity and `#` separate-setting counts instead of silently discarding them.
 
 #### 2.3 Conditional Clinical Audit Rules 5.10.x (`backend/internal/worker/eklaim/clinical_audit.go`)
-- [ ] Implement deterministic, pure-function evaluator `EvaluateClinicalAuditFlags(res EKlaimGroupingResult) []ClinicalAuditFlag` producing Zero-PII audit flags (`Code`, `Severity: INFO|WARNING|CRITICAL`, `Category`, `Message`, `ActionHint`):
+- [x] Implement deterministic, pure-function evaluator `EvaluateClinicalAuditFlags(res EKlaimGroupingResult) []ClinicalAuditFlag` producing Zero-PII audit flags (`Code`, `Severity: INFO|WARNING|CRITICAL`, `Category`, `Message`, `ActionHint`):
   1. **TB / SITB Compliance (`AUDIT_TB_SITB`)**: Trigger when any iDRG or INA-CBG diagnosis matches `A15.*`–`A19.*` and `Clinical.SITBNoRegisterPresent == false` (or `sitb_validated == false`). Severity: `WARNING` — *"Diagnosis TB (A15–A19) terdeteksi; pastikan nomor register SITB telah tervalidasi di E-Klaim."*
   2. **Hemodialysis `N-3-15-0` (`AUDIT_HD_DIALIZER_DARAH`)**: Trigger when INA-CBG code is `N-3-15-0` (or iDRG dialysis group) and `dializer_single_use` is missing/unset or `kantong_darah` inconsistent with transfusion procedure `99.04`. Severity: `WARNING`.
   3. **Stroke Alteplase `G-4-14-*` (`AUDIT_STROKE_ALTEPLASE`)**: Trigger when INA-CBG code has prefix `G-4-14-` and thrombolysis procedure (`99.10`) is present while `alteplase_ind != 1` (or vice versa). Severity: `WARNING`.
