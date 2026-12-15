@@ -98,6 +98,9 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.Handle("GET /api/v1/dashboard/summary",
 		authMW(middleware.RequirePermission(auth.PermDashboardSummary)(smfMW(http.HandlerFunc(dashH.Summary)))),
 	)
+	mux.Handle("GET /api/v1/dashboard/eklaim-510x-summary",
+		authMW(middleware.RequirePermission(auth.PermDashboardSummary)(smfMW(http.HandlerFunc(dashH.EKlaim510xSummary)))),
+	)
 	mux.Handle("GET /api/v1/dashboard/cost-analysis",
 		authMW(middleware.RequirePermission(auth.PermDashboardCostAnalysis)(smfMW(http.HandlerFunc(dashH.CostAnalysis)))),
 	)

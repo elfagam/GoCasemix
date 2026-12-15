@@ -110,3 +110,107 @@ func TestMemoryRepository_EKlaim510xPersistenceAndUngroupableClear(t *testing.T)
 		t.Fatalf("expected BPJSClaimStatus=final and synced timestamp, got %q / %v", c.BPJSClaimStatus, c.BPJSClaimStatusSyncedAt)
 	}
 }
+
+func TestMemoryRepository_QueryEKlaim510xSummary(t *testing.T) {
+	ctx := context.Background()
+	repo := NewMemoryRepository()
+	bulan5 := 5
+
+	// Claim 1: INTERNA, RI, May 2026 — Ungroupable 3615229 + TB without SITB
+	_ = repo.UpsertClaimFromSIMRS(ctx, simrs.SIMRSEpisode{
+		NoSEP: "SEP-510X-1", SMFCode: "INTERNA", JenisRawat: "RI",
+		TglPulang: time.Date(2026, 5, 10, 0, 0, 0, 0, time.UTC),
+	})
+	diagTB := "A16.2"
+	_ = repo.SaveClaimIDRGFromEKlaim(ctx, eklaim.EKlaimGroupingResult{
+		NoSEP: "SEP-510X-1",
+		Coding: eklaim.ClaimCoding{
+			IDRGDiagnoses: &diagTB,
+			IDRG: &eklaim.GroupingSummary{
+				Code:                  "3615229",
+				State:                 eklaim.GroupingUngroupable,
+				UngroupableReasonCode: "3615229",
+			},
+		},
+	}, "")
+
+	// Claim 2: BEDAH, RI, May 2026 — Valid iDRG with Top-Up 4,500,000 + KRIS weight
+	_ = repo.UpsertClaimFromSIMRS(ctx, simrs.SIMRSEpisode{
+		NoSEP: "SEP-510X-2", SMFCode: "BEDAH", JenisRawat: "RI",
+		TglPulang: time.Date(2026, 5, 15, 0, 0, 0, 0, time.UTC),
+	})
+	code2 := "04102"
+	tarif2 := int64(12000000)
+	topup2 := int64(4500000)
+	_ = repo.UpdateClaimFromEKlaim(ctx, eklaim.EKlaimGroupingResult{
+		NoSEP: "SEP-510X-2", IDRGFromEKlaim: true, IDRGCode: &code2, TarifIDRGSimulasi: &tarif2,
+		Coding: eklaim.ClaimCoding{
+			IDRG: &eklaim.GroupingSummary{
+				Code:             code2,
+				State:            eklaim.GroupingAvailable,
+				CostWeight:       "1.2000",
+				KRISCostWeight:   "1.3000",
+				TotalCostWeight:  "1.5000",
+				TopupTotalTariff: &topup2,
+			},
+		},
+	}, true)
+
+	// Claim 3: BEDAH, RJ, May 2026 — Valid iDRG with Top-Up 1,250,000 + KRIS weight
+	_ = repo.UpsertClaimFromSIMRS(ctx, simrs.SIMRSEpisode{
+		NoSEP: "SEP-510X-3", SMFCode: "BEDAH", JenisRawat: "RJ",
+		TglPulang: time.Date(2026, 5, 20, 0, 0, 0, 0, time.UTC),
+	})
+	code3 := "05101"
+	tarif3 := int64(2500000)
+	topup3 := int64(1250000)
+	_ = repo.UpdateClaimFromEKlaim(ctx, eklaim.EKlaimGroupingResult{
+		NoSEP: "SEP-510X-3", IDRGFromEKlaim: true, IDRGCode: &code3, TarifIDRGSimulasi: &tarif3,
+		Coding: eklaim.ClaimCoding{
+			IDRG: &eklaim.GroupingSummary{
+				Code:             code3,
+				State:            eklaim.GroupingAvailable,
+				CostWeight:       "0.8000",
+				KRISCostWeight:   "0.9000",
+				TotalCostWeight:  "1.1000",
+				TopupTotalTariff: &topup3,
+			},
+		},
+	}, true)
+
+	// Overall May 2026 summary
+	sum, err := repo.QueryEKlaim510xSummary(ctx, DashboardFilter{Tahun: 2026, Bulan: &bulan5})
+	if err != nil {
+		t.Fatalf("QueryEKlaim510xSummary: %v", err)
+	}
+	if sum.TotalSyncedClaims != 3 || sum.UngroupableTotal != 1 {
+		t.Fatalf("unexpected totals: %+v", sum)
+	}
+	if len(sum.UngroupablePareto) != 1 || sum.UngroupablePareto[0].Code != "3615229" || sum.UngroupablePareto[0].Count != 1 {
+		t.Fatalf("unexpected ungroupable pareto: %+v", sum.UngroupablePareto)
+	}
+	if sum.AuditFlagSummary.CriticalCount != 1 || sum.AuditFlagSummary.WarningCount != 1 || sum.AuditFlagSummary.TBUnvalidated != 1 {
+		t.Fatalf("unexpected audit flag summary: %+v", sum.AuditFlagSummary)
+	}
+	if sum.TopupKRISSummary.ClaimsWithTopup != 2 || sum.TopupKRISSummary.TotalTopupTarif != 5750000 {
+		t.Fatalf("unexpected topup summary: %+v", sum.TopupKRISSummary)
+	}
+	if sum.TopupKRISSummary.AvgCostWeight == nil || *sum.TopupKRISSummary.AvgCostWeight != 1.0 ||
+		sum.TopupKRISSummary.AvgKRISCostWeight == nil || *sum.TopupKRISSummary.AvgKRISCostWeight != 1.1 ||
+		sum.TopupKRISSummary.AvgTotalCostWeight == nil || *sum.TopupKRISSummary.AvgTotalCostWeight != 1.3 {
+		t.Fatalf("unexpected avg weights: cw=%v kris=%v total=%v",
+			sum.TopupKRISSummary.AvgCostWeight, sum.TopupKRISSummary.AvgKRISCostWeight, sum.TopupKRISSummary.AvgTotalCostWeight)
+	}
+	if len(sum.TopupKRISSummary.BySMF) != 1 || sum.TopupKRISSummary.BySMF[0].SMFCode != "BEDAH" || sum.TopupKRISSummary.BySMF[0].TotalTopupTarif != 5750000 {
+		t.Fatalf("unexpected by_smf: %+v", sum.TopupKRISSummary.BySMF)
+	}
+
+	// SMF-scoped filter (INTERNA only)
+	internaSum, err := repo.QueryEKlaim510xSummary(ctx, DashboardFilter{Tahun: 2026, Bulan: &bulan5, SMFCode: "INTERNA"})
+	if err != nil {
+		t.Fatalf("QueryEKlaim510xSummary INTERNA: %v", err)
+	}
+	if internaSum.TotalSyncedClaims != 1 || internaSum.UngroupableTotal != 1 || internaSum.TopupKRISSummary.TotalTopupTarif != 0 {
+		t.Fatalf("unexpected INTERNA summary: %+v", internaSum)
+	}
+}

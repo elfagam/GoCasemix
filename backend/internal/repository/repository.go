@@ -574,6 +574,7 @@ type Repository interface {
 
 	// Wave 1 Dashboard Queries (D01, D02, D09, D11, D12)
 	QueryDashboardSummary(ctx context.Context, filter DashboardFilter) (metrics.D01Input, []metrics.D02RawRow, error)
+	QueryEKlaim510xSummary(ctx context.Context, filter DashboardFilter) (EKlaim510xSummary, error)
 	QueryD09Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D09GroupInput, error)
 	QueryCostClaimDetails(ctx context.Context, filter CostClaimFilter) (CostClaimPage, error)
 	QueryD11Rows(ctx context.Context, filter DashboardFilter, longLOSThreshold int) ([]metrics.D11SMFInput, error)

@@ -274,7 +274,7 @@ flowchart LR
 **Objective**: Extend the executive summary, audit/SDM, and cost-reconciliation dashboards with Zero-PII E-Klaim 5.10.x risk signals, ungroupable Pareto analytics, and KRIS/Top-Up financial contribution without breaking existing dashboard contracts or layouts.
 
 #### 5.1 Backend Additive Summary Queries & Endpoint (`backend/internal/repository/`, `backend/internal/handler/`)
-- [ ] **New Read-Only Aggregate Endpoint `GET /api/v1/dashboard/eklaim-510x-summary`** (authenticated, respects `tahun`, `bulan`, `jenis_rawat`, `smf_code` & `SMFScopeFromContext`):
+- [x] **New Read-Only Aggregate Endpoint `GET /api/v1/dashboard/eklaim-510x-summary`** (authenticated, respects `tahun`, `bulan`, `jenis_rawat`, `smf_code` & `SMFScopeFromContext`):
   - Queries `claims` (leveraging `idx_claims_idrg_ungroupable_code` & `idx_claims_eklaim_audit_flags_gin` from Migration `000023`) to return a lightweight Zero-PII payload:
     - `total_synced_claims` (`int`)
     - `ungroupable_total` (`int`) & `ungroupable_pareto[]`: `{ code, title, count, recommendation }` (sorted `count DESC`, top 10, joined with 17-code catalog metadata)
