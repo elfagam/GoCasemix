@@ -1462,6 +1462,37 @@ export interface EKlaim510xDashboardSummary {
   topup_kris_summary: EKlaim510xTopupKRISSummary
 }
 
+export interface EKlaim510xClaimItem {
+  no_sep: string
+  smf_code: string
+  jenis_rawat: JenisRawat | string
+  tgl_pulang: string
+  ina_cbg_code?: string
+  idrg_code?: string
+  idrg_ungroupable_code?: string
+  tarif_inacbg: number
+  tarif_idrg_simulasi?: number | null
+  audit_flags: EKlaimAuditFlag[]
+  ungroupable_info?: IDRGUngroupableInfo | null
+}
+
+export type EKlaim510xClaimRow = EKlaim510xClaimItem
+
+export interface EKlaim510xClaimList {
+  items: EKlaim510xClaimItem[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface EKlaim510xClaimQuery {
+  audit_code?: string
+  severity?: EKlaimAuditSeverity | ''
+  ungroupable_code?: string
+  limit?: number
+  offset?: number
+}
+
 export interface EKlaimGroupingSummary {
   code: string
   description?: string

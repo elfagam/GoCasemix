@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import type { EChartsCoreOption } from 'echarts'
 import { AlertCircle, AlertTriangle, BookOpen, CheckCircle2, Info, Plus, RefreshCw, ShieldAlert, X } from 'lucide-vue-next'
 import BaseChart from '@/components/BaseChart.vue'
@@ -18,6 +19,7 @@ import {
   createCodingAudit,
   createIdrgParallel,
   fetchCodingIdrg,
+  fetchEKlaim510xClaims,
   fetchIDRGUngroupables,
   fetchIdrgParallelDetail,
   listCodingAudits,
@@ -42,6 +44,7 @@ import type {
   D05Result,
   D06Result,
   D07Result,
+  EKlaim510xClaimItem,
   EKlaimAuditFlag,
   EKlaimAuditSeverity,
   IDRGGrouping,
@@ -59,6 +62,121 @@ import type {
 
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const route = useRoute()
+const router = useRouter()
+
+const auditCasesPanelRef = ref<InstanceType<typeof CodingAuditCasesPanel> | null>(null)
+const drilldownSectionRef = ref<HTMLElement | null>(null)
+
+const DRILLDOWN_LIMIT = 20
+const drilldownLoading = ref(false)
+const drilldownError = ref('')
+const drilldownItems = ref<EKlaim510xClaimItem[]>([])
+const drilldownTotal = ref(0)
+const drilldownOffset = ref(0)
+let drilldownRequest: AbortController | undefined
+
+function queryParamText(raw: unknown): string {
+  if (Array.isArray(raw)) return typeof raw[0] === 'string' ? raw[0].trim() : ''
+  return typeof raw === 'string' ? raw.trim() : ''
+}
+
+const drilldownAuditCode = computed(() => queryParamText(route.query.audit).toUpperCase())
+const drilldownSeverity = computed<EKlaimAuditSeverity | ''>(() => {
+  const sev = queryParamText(route.query.severity).toUpperCase()
+  return sev === 'CRITICAL' || sev === 'WARNING' || sev === 'INFO' ? sev : ''
+})
+const drilldownUngroupableCode = computed(() => queryParamText(route.query.ungroupable))
+const hasActiveDrilldown = computed(() =>
+  Boolean(drilldownAuditCode.value || drilldownSeverity.value || drilldownUngroupableCode.value),
+)
+
+const AUDIT_CODE_LABELS: Record<string, string> = {
+  AUDIT_TB_SITB: 'TB Belum Validasi SITB',
+  AUDIT_IDRG_UNGROUPABLE: 'iDRG Ungroupable (36xxxxx)',
+  AUDIT_UPGRADE_CLASS: 'Anomali Naik Kelas / Kelas 3',
+  AUDIT_HD_DIALIZER_DARAH: 'HD Dializer / Kantong Darah',
+  AUDIT_STROKE_ALTEPLASE: 'Stroke Alteplase (G-4-14)',
+  AUDIT_NEONATE_APGAR: 'Neonatus APGAR',
+  AUDIT_PERSALINAN_SHK: 'Persalinan / SHK',
+}
+
+function formatAuditCodeLabel(code: string): string {
+  return AUDIT_CODE_LABELS[code] ?? code
+}
+
+async function loadDrilldownQueue(resetOffset = false, scrollToPanel = false): Promise<void> {
+  drilldownRequest?.abort()
+  if (!hasActiveDrilldown.value) {
+    drilldownItems.value = []
+    drilldownTotal.value = 0
+    drilldownOffset.value = 0
+    drilldownError.value = ''
+    drilldownLoading.value = false
+    return
+  }
+  if (resetOffset) drilldownOffset.value = 0
+  const request = new AbortController()
+  drilldownRequest = request
+  drilldownLoading.value = true
+  drilldownError.value = ''
+  try {
+    const res = await fetchEKlaim510xClaims(
+      appStore.filters,
+      {
+        audit_code: drilldownAuditCode.value || undefined,
+        severity: drilldownSeverity.value || undefined,
+        ungroupable_code: drilldownUngroupableCode.value || undefined,
+        limit: DRILLDOWN_LIMIT,
+        offset: drilldownOffset.value,
+      },
+      request.signal,
+    )
+    if (request.signal.aborted) return
+    drilldownItems.value = res.items
+    drilldownTotal.value = res.total
+    if (scrollToPanel) {
+      await nextTick()
+      drilldownSectionRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  } catch (err) {
+    if (!request.signal.aborted) {
+      drilldownItems.value = []
+      drilldownTotal.value = 0
+      drilldownError.value =
+        err instanceof ApiError ? err.message : 'Gagal memuat antrean tindak lanjut E-Klaim 5.10.x.'
+    }
+  } finally {
+    if (!request.signal.aborted) drilldownLoading.value = false
+  }
+}
+
+function resetDrilldownFilter(): void {
+  const nextQuery = { ...route.query }
+  delete nextQuery.audit
+  delete nextQuery.severity
+  delete nextQuery.ungroupable
+  void router.replace({ query: nextQuery })
+}
+
+function changeDrilldownPage(delta: number): void {
+  const next = drilldownOffset.value + delta * DRILLDOWN_LIMIT
+  if (next < 0 || next >= drilldownTotal.value) return
+  drilldownOffset.value = next
+  void loadDrilldownQueue(false, false)
+}
+
+async function handleDrilldownReview(noSep: string): Promise<void> {
+  if (canInputAudit.value) {
+    activeOpsTab.value = 'audit'
+    await nextTick()
+    auditCasesPanelRef.value?.openForReview(noSep)
+    return
+  }
+  if (canInputParallel.value) {
+    openCreateParallel(noSep)
+  }
+}
 
 const AUDIT_ROLES: ReadonlySet<RoleCode> = new Set(['KEPALA_PENJAMINAN', 'VERIFIKATOR'])
 const PARALLEL_ROLES: ReadonlySet<RoleCode> = new Set(['KEPALA_PENJAMINAN', 'VERIFIKATOR', 'KODER'])
@@ -312,7 +430,26 @@ watch(
 
 onMounted(() => {
   void loadAll()
+  if (hasActiveDrilldown.value) {
+    void loadDrilldownQueue(true, true)
+  }
 })
+
+watch(
+  () => [
+    drilldownAuditCode.value,
+    drilldownSeverity.value,
+    drilldownUngroupableCode.value,
+    appStore.filters.tahun,
+    appStore.filters.bulan,
+    appStore.filters.jenis_rawat,
+    appStore.filters.smf_code,
+  ],
+  ([nextAudit, nextSev, nextUg], [prevAudit, prevSev, prevUg]) => {
+    const queryChanged = nextAudit !== prevAudit || nextSev !== prevSev || nextUg !== prevUg
+    void loadDrilldownQueue(true, queryChanged && hasActiveDrilldown.value)
+  },
+)
 
 const isIdrgFallback = computed<boolean>(
   () => !enableIdrg.value && (d06.value?.paralel_count ?? 0) === 0 && (d07.value?.total_paralel ?? 0) === 0,
@@ -718,7 +855,10 @@ function closeParallelModal(): void {
   showParallelModal.value = false
 }
 
-onBeforeUnmount(() => parallelRequest?.abort())
+onBeforeUnmount(() => {
+  parallelRequest?.abort()
+  drilldownRequest?.abort()
+})
 
 async function syncParallelIDRG(): Promise<void> {
   const detail = parallelDetail.value
@@ -1071,6 +1211,165 @@ async function submitCreateParallel(status: IDRGParallelStatus): Promise<void> {
       <CodingCheckPanel v-if="showManualCodingCheck" />
     </div>
 
+    <!-- Antrean Tindak Lanjut Audit E-Klaim 5.10.x (1-Click Drill-Down Queue) -->
+    <section
+      v-if="hasActiveDrilldown"
+      ref="drilldownSectionRef"
+      aria-label="Antrean Tindak Lanjut Audit E-Klaim 5.10.x"
+      class="card-surface overflow-hidden border-l-4 border-l-clinical-600"
+    >
+      <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 bg-slate-50/70 px-5 py-3.5">
+        <div class="space-y-1.5">
+          <div class="flex flex-wrap items-center gap-2">
+            <ShieldAlert class="h-4 w-4 text-clinical-700" aria-hidden="true" />
+            <h2 class="text-sm font-bold text-slate-900">
+              Antrean Tindak Lanjut Audit E-Klaim 5.10.x
+            </h2>
+            <span class="badge-pill bg-clinical-100 text-clinical-800 font-semibold tabular-nums">
+              {{ formatInteger(drilldownTotal) }} SEP
+            </span>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span class="text-slate-500">Filter aktif:</span>
+            <span
+              v-if="drilldownAuditCode"
+              class="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 font-semibold text-amber-950"
+            >
+              Audit: {{ formatAuditCodeLabel(drilldownAuditCode) }}
+            </span>
+            <span
+              v-if="drilldownSeverity"
+              class="inline-flex items-center rounded-md border px-2 py-0.5 font-semibold"
+              :class="auditSeverityStyle(drilldownSeverity).card"
+            >
+              Severity: {{ drilldownSeverity }}
+            </span>
+            <span
+              v-if="drilldownUngroupableCode"
+              class="inline-flex items-center rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 font-mono font-semibold text-rose-900"
+            >
+              Ungroupable: {{ drilldownUngroupableCode }}
+            </span>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="no-print inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+          @click="resetDrilldownFilter()"
+        >
+          <X class="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Reset Filter</span>
+        </button>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="min-w-full divide-y divide-slate-200 text-xs">
+          <thead class="bg-slate-50 text-left font-semibold uppercase tracking-wide text-slate-600">
+            <tr>
+              <th scope="col" class="px-4 py-2.5">No. SEP &amp; Tgl Pulang</th>
+              <th scope="col" class="px-4 py-2.5">SMF / Jenis</th>
+              <th scope="col" class="px-4 py-2.5">INA-CBG &amp; iDRG</th>
+              <th scope="col" class="px-4 py-2.5">Sinyal Audit</th>
+              <th scope="col" class="px-4 py-2.5 text-right">Tarif INA-CBG</th>
+              <th v-if="canInputAudit || canInputParallel" scope="col" class="no-print px-4 py-2.5 text-right">Aksi</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 bg-white text-slate-700">
+            <tr v-if="drilldownLoading">
+              <td :colspan="canInputAudit || canInputParallel ? 6 : 5" class="px-4 py-6 text-center text-slate-500">
+                Memuat antrean SEP E-Klaim 5.10.x…
+              </td>
+            </tr>
+            <tr v-else-if="drilldownError">
+              <td :colspan="canInputAudit || canInputParallel ? 6 : 5" role="alert" class="px-4 py-6 text-center text-rose-700">
+                {{ drilldownError }}
+              </td>
+            </tr>
+            <tr v-else-if="drilldownItems.length === 0">
+              <td :colspan="canInputAudit || canInputParallel ? 6 : 5" class="px-4 py-6 text-center text-slate-500">
+                Tidak ada SEP yang cocok dengan filter sinyal risiko pada periode ini.
+              </td>
+            </tr>
+            <tr v-for="item in drilldownItems" :key="item.no_sep" class="hover:bg-slate-50/70">
+              <td class="px-4 py-2.5">
+                <div class="font-mono text-[11px] font-bold text-slate-900">{{ item.no_sep }}</div>
+                <div class="text-[11px] text-slate-500">{{ item.tgl_pulang }}</div>
+              </td>
+              <td class="px-4 py-2.5">
+                <div class="font-semibold text-slate-800">{{ formatSmfLabel(item.smf_code) }}</div>
+                <div class="text-[11px] text-slate-500">{{ item.jenis_rawat }}</div>
+              </td>
+              <td class="px-4 py-2.5">
+                <div class="font-mono text-[11px] font-semibold text-slate-800">{{ item.ina_cbg_code || '—' }}</div>
+                <div v-if="item.idrg_ungroupable_code" class="mt-0.5 font-mono text-[11px] font-bold text-rose-700">
+                  {{ item.idrg_ungroupable_code }} (Ungroupable)
+                </div>
+                <div v-else-if="item.idrg_code" class="mt-0.5 font-mono text-[11px] text-clinical-700">
+                  iDRG {{ item.idrg_code }}
+                </div>
+              </td>
+              <td class="px-4 py-2.5">
+                <div class="flex flex-wrap gap-1">
+                  <span
+                    v-for="(flag, idx) in item.audit_flags"
+                    :key="`${item.no_sep}-${flag.code}-${idx}`"
+                    class="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold"
+                    :class="auditSeverityStyle(flag.severity).badge"
+                    :title="flag.message"
+                  >
+                    {{ formatAuditCodeLabel(flag.code) }}
+                  </span>
+                  <span v-if="item.audit_flags.length === 0 && item.ungroupable_info" class="text-[11px] text-rose-800">
+                    {{ item.ungroupable_info.title }}
+                  </span>
+                </div>
+              </td>
+              <td class="px-4 py-2.5 text-right font-semibold tabular-nums text-slate-900">
+                {{ formatRupiah(item.tarif_inacbg || null) }}
+              </td>
+              <td v-if="canInputAudit || canInputParallel" class="no-print px-4 py-2.5 text-right whitespace-nowrap">
+                <button
+                  type="button"
+                  class="rounded-md bg-clinical-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-clinical-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-clinical-500"
+                  @click="handleDrilldownReview(item.no_sep)"
+                >
+                  {{ canInputAudit ? 'Telaah SEP' : 'Lihat Detail iDRG' }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div
+        v-if="drilldownTotal > DRILLDOWN_LIMIT"
+        class="no-print flex items-center justify-between border-t border-slate-200 bg-slate-50/70 px-5 py-2.5 text-xs text-slate-600"
+      >
+        <span class="tabular-nums">
+          Menampilkan {{ formatInteger(drilldownOffset + 1) }}–{{ formatInteger(Math.min(drilldownOffset + drilldownItems.length, drilldownTotal)) }}
+          dari {{ formatInteger(drilldownTotal) }} SEP
+        </span>
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            :disabled="drilldownOffset <= 0 || drilldownLoading"
+            class="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            @click="changeDrilldownPage(-1)"
+          >
+            Sebelumnya
+          </button>
+          <button
+            type="button"
+            :disabled="drilldownOffset + DRILLDOWN_LIMIT >= drilldownTotal || drilldownLoading"
+            class="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            @click="changeDrilldownPage(1)"
+          >
+            Berikutnya
+          </button>
+        </div>
+      </div>
+    </section>
+
     <!-- Operational Forms & Lists: Coding Audits & iDRG Parallel -->
     <section class="card-surface overflow-hidden">
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
@@ -1230,7 +1529,7 @@ async function submitCreateParallel(status: IDRGParallelStatus): Promise<void> {
       </div>
     </section>
 
-    <CodingAuditCasesPanel v-if="canInputAudit && activeOpsTab === 'audit'" :year="appStore.filters.tahun"
+    <CodingAuditCasesPanel ref="auditCasesPanelRef" v-if="canInputAudit && activeOpsTab === 'audit'" :year="appStore.filters.tahun"
       :month="appStore.filters.bulan ?? null" :scope="appStore.filters.smf_code || ''" :smf-options="appStore.smfOptions" @saved="loadAll()" />
 
     <!-- Modal: Input Coding Audit -->

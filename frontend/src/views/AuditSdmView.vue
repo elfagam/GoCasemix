@@ -852,52 +852,90 @@ async function submitWorkloadForm(): Promise<void> {
         </div>
 
         <template v-else>
-          <!-- Severity & Risk Summary Strip -->
-          <dl class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div class="rounded-lg border border-rose-200 bg-rose-50/80 px-3.5 py-2.5">
-              <dt class="text-[11px] font-semibold uppercase tracking-wide text-rose-800">Kritis (CRITICAL)</dt>
-              <dd class="mt-1 text-lg font-bold tabular-nums text-rose-950">
+          <!-- Severity & Risk Summary Strip (1-Click Drill-Down to /koding-idrg) -->
+          <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <component
+              :is="authStore.canAccessRoute('koding-idrg') ? RouterLink : 'div'"
+              :to="authStore.canAccessRoute('koding-idrg') ? { path: '/koding-idrg', query: { severity: 'CRITICAL' } } : undefined"
+              aria-label="Lihat antrean SEP risiko CRITICAL di Koding dan iDRG"
+              class="group block rounded-lg border border-rose-200 bg-rose-50/80 px-3.5 py-2.5 transition-all hover:border-rose-400 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-clinical-500"
+            >
+              <span class="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-rose-800">
+                <span>Kritis (CRITICAL)</span>
+                <ArrowRight v-if="authStore.canAccessRoute('koding-idrg')" class="h-3 w-3 opacity-60 transition-transform group-hover:translate-x-0.5 group-hover:opacity-100" aria-hidden="true" />
+              </span>
+              <strong class="mt-1 block text-lg font-bold tabular-nums text-rose-950">
                 {{ formatInteger(eklaim510x.audit_flag_summary.critical_count) }}
-              </dd>
-            </div>
-            <div class="rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2.5">
-              <dt class="text-[11px] font-semibold uppercase tracking-wide text-amber-900">Peringatan (WARNING)</dt>
-              <dd class="mt-1 text-lg font-bold tabular-nums text-amber-950">
+              </strong>
+            </component>
+
+            <component
+              :is="authStore.canAccessRoute('koding-idrg') ? RouterLink : 'div'"
+              :to="authStore.canAccessRoute('koding-idrg') ? { path: '/koding-idrg', query: { severity: 'WARNING' } } : undefined"
+              aria-label="Lihat antrean SEP risiko WARNING di Koding dan iDRG"
+              class="group block rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 transition-all hover:border-amber-400 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-clinical-500"
+            >
+              <span class="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-amber-900">
+                <span>Peringatan (WARNING)</span>
+                <ArrowRight v-if="authStore.canAccessRoute('koding-idrg')" class="h-3 w-3 opacity-60 transition-transform group-hover:translate-x-0.5 group-hover:opacity-100" aria-hidden="true" />
+              </span>
+              <strong class="mt-1 block text-lg font-bold tabular-nums text-amber-950">
                 {{ formatInteger(eklaim510x.audit_flag_summary.warning_count) }}
-              </dd>
-            </div>
-            <div class="rounded-lg border border-amber-200 bg-white px-3.5 py-2.5">
-              <dt class="text-[11px] font-semibold text-slate-700">TB Belum Validasi SITB</dt>
-              <dd class="mt-1 text-lg font-bold tabular-nums" :class="eklaim510x.audit_flag_summary.tb_unvalidated_count > 0 ? 'text-amber-800' : 'text-emerald-700'">
+              </strong>
+            </component>
+
+            <component
+              :is="authStore.canAccessRoute('koding-idrg') ? RouterLink : 'div'"
+              :to="authStore.canAccessRoute('koding-idrg') ? { path: '/koding-idrg', query: { audit: 'AUDIT_TB_SITB' } } : undefined"
+              aria-label="Lihat antrean SEP TB belum validasi SITB di Koding dan iDRG"
+              class="group block rounded-lg border border-amber-200 bg-white px-3.5 py-2.5 transition-all hover:border-amber-400 hover:bg-amber-50/40 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-clinical-500"
+            >
+              <span class="flex items-center justify-between text-[11px] font-semibold text-slate-700">
+                <span>TB Belum Validasi SITB</span>
+                <ArrowRight v-if="authStore.canAccessRoute('koding-idrg')" class="h-3 w-3 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-amber-700" aria-hidden="true" />
+              </span>
+              <strong class="mt-1 block text-lg font-bold tabular-nums" :class="eklaim510x.audit_flag_summary.tb_unvalidated_count > 0 ? 'text-amber-800' : 'text-emerald-700'">
                 {{ formatInteger(eklaim510x.audit_flag_summary.tb_unvalidated_count) }}
-              </dd>
-            </div>
-            <div class="rounded-lg border border-rose-200 bg-white px-3.5 py-2.5">
-              <dt class="text-[11px] font-semibold text-slate-700">iDRG Ungroupable (36xxxxx)</dt>
-              <dd class="mt-1 text-lg font-bold tabular-nums" :class="eklaim510x.ungroupable_total > 0 ? 'text-rose-700' : 'text-emerald-700'">
+              </strong>
+            </component>
+
+            <component
+              :is="authStore.canAccessRoute('koding-idrg') ? RouterLink : 'div'"
+              :to="authStore.canAccessRoute('koding-idrg') ? { path: '/koding-idrg', query: { audit: 'AUDIT_IDRG_UNGROUPABLE' } } : undefined"
+              aria-label="Lihat antrean SEP iDRG Ungroupable di Koding dan iDRG"
+              class="group block rounded-lg border border-rose-200 bg-white px-3.5 py-2.5 transition-all hover:border-rose-400 hover:bg-rose-50/40 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-clinical-500"
+            >
+              <span class="flex items-center justify-between text-[11px] font-semibold text-slate-700">
+                <span>iDRG Ungroupable (36xxxxx)</span>
+                <ArrowRight v-if="authStore.canAccessRoute('koding-idrg')" class="h-3 w-3 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-rose-700" aria-hidden="true" />
+              </span>
+              <strong class="mt-1 block text-lg font-bold tabular-nums" :class="eklaim510x.ungroupable_total > 0 ? 'text-rose-700' : 'text-emerald-700'">
                 {{ formatInteger(eklaim510x.ungroupable_total) }}
-              </dd>
-            </div>
-          </dl>
+              </strong>
+            </component>
+          </div>
 
           <!-- Top Clinical Audit Flag Breakdown -->
           <div v-if="eklaim510x.audit_flag_summary.by_code.length > 0" class="space-y-1.5">
             <p class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Rincian Sinyal Audit Klinis Aktif
+              Rincian Sinyal Audit Klinis Aktif (klik untuk lihat daftar SEP)
               <span v-if="eklaim510x.audit_flag_summary.info_count > 0" class="font-normal normal-case text-slate-500">
                 (termasuk {{ formatInteger(eklaim510x.audit_flag_summary.info_count) }} INFO)
               </span>
             </p>
             <div class="flex flex-wrap gap-2">
-              <span
+              <component
+                :is="authStore.canAccessRoute('koding-idrg') ? RouterLink : 'span'"
                 v-for="flag in eklaim510x.audit_flag_summary.by_code"
                 :key="flag.code"
-                class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium"
+                :to="authStore.canAccessRoute('koding-idrg') ? { path: '/koding-idrg', query: { audit: flag.code } } : undefined"
+                class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-all hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-clinical-500"
                 :class="auditFlagBadgeClass(flag.severity)"
               >
                 <span>{{ formatAuditFlagCodeLabel(flag.code) }}</span>
                 <strong class="tabular-nums">{{ formatInteger(flag.count) }}</strong>
-              </span>
+                <ArrowRight v-if="authStore.canAccessRoute('koding-idrg')" class="h-3 w-3 opacity-60" aria-hidden="true" />
+              </component>
             </div>
           </div>
 
@@ -920,11 +958,21 @@ async function submitWorkloadForm(): Promise<void> {
                     <th scope="col" class="px-3 py-2.5">Judul Resmi E-Klaim 5.10.x</th>
                     <th scope="col" class="px-3 py-2.5 text-right">Kasus</th>
                     <th scope="col" class="px-3 py-2.5">Rekomendasi Pembinaan</th>
+                    <th v-if="authStore.canAccessRoute('koding-idrg')" scope="col" class="no-print px-3 py-2.5 text-right">Aksi</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100 bg-white text-slate-700">
                   <tr v-for="row in eklaim510x.ungroupable_pareto" :key="row.code" class="hover:bg-slate-50/70">
-                    <td class="px-3 py-2 font-mono font-bold text-rose-800">{{ row.code }}</td>
+                    <td class="px-3 py-2 font-mono font-bold text-rose-800">
+                      <RouterLink
+                        v-if="authStore.canAccessRoute('koding-idrg')"
+                        :to="{ path: '/koding-idrg', query: { ungroupable: row.code } }"
+                        class="underline decoration-rose-300 underline-offset-2 hover:text-rose-950 hover:decoration-rose-600"
+                      >
+                        {{ row.code }}
+                      </RouterLink>
+                      <span v-else>{{ row.code }}</span>
+                    </td>
                     <td class="px-3 py-2 font-semibold text-slate-900">{{ row.title }}</td>
                     <td class="px-3 py-2 text-right">
                       <div class="inline-flex flex-col items-end gap-1">
@@ -938,6 +986,15 @@ async function submitWorkloadForm(): Promise<void> {
                       </div>
                     </td>
                     <td class="px-3 py-2 text-slate-700">{{ row.recommendation }}</td>
+                    <td v-if="authStore.canAccessRoute('koding-idrg')" class="no-print px-3 py-2 text-right whitespace-nowrap">
+                      <RouterLink
+                        :to="{ path: '/koding-idrg', query: { ungroupable: row.code } }"
+                        class="inline-flex items-center gap-1 rounded-md border border-clinical-200 bg-white px-2 py-1 text-[11px] font-semibold text-clinical-700 hover:bg-clinical-50"
+                      >
+                        <span>Lihat SEP</span>
+                        <ArrowRight class="h-3 w-3" aria-hidden="true" />
+                      </RouterLink>
+                    </td>
                   </tr>
                 </tbody>
               </table>

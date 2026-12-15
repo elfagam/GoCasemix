@@ -1149,7 +1149,28 @@ const quickDrilldownCards = computed<QuickDrilldownCard[]>(() => {
               Belum ada data sinkronisasi E-Klaim 5.10.x pada filter ini.
             </p>
             <div v-else class="mt-2 grid grid-cols-2 gap-2 text-[11px]">
+              <RouterLink
+                v-if="canNavigateToTab('koding-idrg')"
+                :to="{ path: '/koding-idrg', query: { audit: 'AUDIT_IDRG_UNGROUPABLE' } }"
+                aria-label="Lihat antrean SEP iDRG Ungroupable di Koding dan iDRG"
+                class="group block rounded-lg border px-2.5 py-2 transition-all hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-clinical-500 focus-visible:ring-offset-1"
+                :class="
+                  eklaim510x.ungroupable_total > 0
+                    ? 'border-rose-200 bg-rose-50/80 text-rose-950 hover:border-rose-400 hover:bg-rose-100/70'
+                    : 'border-emerald-200 bg-emerald-50/60 text-emerald-900 hover:border-emerald-400'
+                "
+              >
+                <span class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide opacity-80">
+                  <span>iDRG Ungroupable</span>
+                  <ArrowRight class="h-3 w-3 opacity-60 transition-transform group-hover:translate-x-0.5 group-hover:opacity-100" aria-hidden="true" />
+                </span>
+                <strong class="mt-0.5 block text-sm font-bold tabular-nums">
+                  {{ formatInteger(eklaim510x.ungroupable_total) }}
+                  <span class="text-[10px] font-medium">kasus</span>
+                </strong>
+              </RouterLink>
               <div
+                v-else
                 class="rounded-lg border px-2.5 py-2"
                 :class="
                   eklaim510x.ungroupable_total > 0
@@ -1165,7 +1186,29 @@ const quickDrilldownCards = computed<QuickDrilldownCard[]>(() => {
                   <span class="text-[10px] font-medium">kasus</span>
                 </strong>
               </div>
+
+              <RouterLink
+                v-if="canNavigateToTab('koding-idrg')"
+                :to="{ path: '/koding-idrg', query: { audit: 'AUDIT_TB_SITB' } }"
+                aria-label="Lihat antrean SEP TB belum validasi SITB di Koding dan iDRG"
+                class="group block rounded-lg border px-2.5 py-2 transition-all hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-clinical-500 focus-visible:ring-offset-1"
+                :class="
+                  eklaim510x.audit_flag_summary.tb_unvalidated_count > 0
+                    ? 'border-amber-200 bg-amber-50/80 text-amber-950 hover:border-amber-400 hover:bg-amber-100/70'
+                    : 'border-emerald-200 bg-emerald-50/60 text-emerald-900 hover:border-emerald-400'
+                "
+              >
+                <span class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide opacity-80">
+                  <span>TB Belum SITB</span>
+                  <ArrowRight class="h-3 w-3 opacity-60 transition-transform group-hover:translate-x-0.5 group-hover:opacity-100" aria-hidden="true" />
+                </span>
+                <strong class="mt-0.5 block text-sm font-bold tabular-nums">
+                  {{ formatInteger(eklaim510x.audit_flag_summary.tb_unvalidated_count) }}
+                  <span class="text-[10px] font-medium">kasus</span>
+                </strong>
+              </RouterLink>
               <div
+                v-else
                 class="rounded-lg border px-2.5 py-2"
                 :class="
                   eklaim510x.audit_flag_summary.tb_unvalidated_count > 0

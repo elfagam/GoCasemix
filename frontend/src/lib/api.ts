@@ -74,6 +74,8 @@ import type {
   DPJPQuery,
   DpjpQueriesBundle,
   DpjpQueryEvidence,
+  EKlaim510xClaimList,
+  EKlaim510xClaimQuery,
   EKlaim510xDashboardSummary,
   HealthResponse,
   IDRGClaimSyncResult,
@@ -1285,6 +1287,34 @@ export async function fetchEKlaim510xSummary(
         ? data.topup_kris_summary.by_smf
         : [],
     },
+  }
+}
+
+export async function fetchEKlaim510xClaims(
+  filters: DashboardFilter,
+  query: EKlaim510xClaimQuery = {},
+  signal?: AbortSignal,
+): Promise<EKlaim510xClaimList> {
+  const res = await apiGet<
+    EKlaim510xClaimList | ApiSuccessEnvelope<EKlaim510xClaimList>
+  >(
+    '/dashboard/eklaim-510x-claims',
+    {
+      ...buildFilterQuery(filters),
+      audit_code: query.audit_code || undefined,
+      severity: query.severity || undefined,
+      ungroupable_code: query.ungroupable_code || undefined,
+      limit: query.limit ?? 50,
+      offset: query.offset ?? 0,
+    },
+    { signal },
+  )
+  const { data } = unwrapEnvelope(res)
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
+    total: data?.total ?? 0,
+    limit: data?.limit ?? (query.limit ?? 50),
+    offset: data?.offset ?? (query.offset ?? 0),
   }
 }
 

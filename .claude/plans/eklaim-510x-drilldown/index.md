@@ -80,14 +80,14 @@ Implementasi `eklaim-510x-compliance` (Phase 1–5) telah menampilkan ringkasan 
 
 **Objective**: Menghubungkan chip/kartu/tabel sinyal risiko di `/ringkasan` & `/audit-sdm` secara 1-klik ke `/koding-idrg`, menampilkan panel **Antrean Tindak Lanjut Audit E-Klaim 5.10.x**, dan menyediakan tombol 1-klik **"Telaah SEP"** yang langsung memuat SEP pada panel *Telaah Audit Koding per SEP*.
 
-- [ ] **2.1 TypeScript Types & API Client (`frontend/src/types/casemix.ts`, `frontend/src/lib/api.ts`)**:
+- [x] **2.1 TypeScript Types & API Client (`frontend/src/types/casemix.ts`, `frontend/src/lib/api.ts`)**:
   - Tambahkan `EKlaim510xClaimItem`, `EKlaim510xClaimList`, dan `EKlaim510xClaimQuery` (Zero-PII) di `casemix.ts`.
   - Tambahkan `fetchEKlaim510xClaims(filter, query, signal?)` di `api.ts` memanggil `GET /api/v1/dashboard/eklaim-510x-claims`.
-- [ ] **2.2 Drill-Down 1-Klik di `RingkasanEksekutifView.vue`**:
+- [x] **2.2 Drill-Down 1-Klik di `RingkasanEksekutifView.vue`**:
   - Ubah 2 chip pada strip *Sinyal Dini E-Klaim 5.10.x* menjadi `<button>` / `<RouterLink>` interaktif (dengan hover/focus ring & `aria-label`):
     - Chip `iDRG Ungroupable` → `{ name: 'koding-idrg', query: { audit: 'AUDIT_IDRG_UNGROUPABLE' } }`
     - Chip `TB Belum SITB` → `{ name: 'koding-idrg', query: { audit: 'AUDIT_TB_SITB' } }`
-- [ ] **2.3 Drill-Down 1-Klik di `AuditSdmView.vue`**:
+- [x] **2.3 Drill-Down 1-Klik di `AuditSdmView.vue`**:
   - Jadikan 4 kartu ringkasan pada panel *Sinyal Risiko E-Klaim 5.10.x (D13)* sebagai tautan drill-down 1-klik ke `/koding-idrg`:
     - `CRITICAL` → `?severity=CRITICAL`
     - `WARNING` → `?severity=WARNING`
@@ -95,7 +95,7 @@ Implementasi `eklaim-510x-compliance` (Phase 1–5) telah menampilkan ringkasan 
     - `iDRG Ungroupable (36xxxxx)` → `?audit=AUDIT_IDRG_UNGROUPABLE`
   - Jadikan setiap chip `by_code` menjadi tautan → `?audit=<flag.code>`.
   - Jadikan setiap baris tabel *Pareto Ungroupable iDRG* dapat diklik (atau tombol aksi/link pada kode `36xxxxx`) → `?ungroupable=<row.code>`.
-- [ ] **2.4 Antrean Tindak Lanjut & 1-Klik "Telaah SEP" di `KodingIdrgView.vue` & `CodingAuditCasesPanel.vue`**:
+- [x] **2.4 Antrean Tindak Lanjut & 1-Klik "Telaah SEP" di `KodingIdrgView.vue` & `CodingAuditCasesPanel.vue`**:
   - Expose `openForReview(noSep: string)` pada `CodingAuditCasesPanel.vue` (via `defineExpose`) yang membuka editor (`show = true`), mengunci `fixedSep = noSep`, memanggil `openSEP(noSep)`, dan melakukan `scrollIntoView({ behavior: 'smooth', block: 'start' })` pada panel telaah.
   - Pada `KodingIdrgView.vue`:
     - Baca & watch `route.query` (`audit`, `severity`, `ungroupable`) bersama `appStore.filters` (`tahun`, `bulan`, `jenis_rawat`, `smf_code`).
