@@ -16,6 +16,8 @@ import {
   X,
 } from 'lucide-vue-next'
 import BaseChart from '@/components/BaseChart.vue'
+import CostClaimDetails from '@/components/CostClaimDetails.vue'
+import D10VKlaimSync from '@/components/D10VKlaimSync.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import KpiCard from '@/components/KpiCard.vue'
 import NarrativeCard from '@/components/NarrativeCard.vue'
@@ -24,9 +26,12 @@ import {
   approveCasemixReconciliation,
   createReconciliation,
   downloadCsvExport,
+  downloadXlsxFile,
   fetchCostAnalysis,
+  fetchEKlaim510xSummary,
   fetchReconciliationDashboard,
   getReconciliation,
+  listReconciliations,
   reopenReconciliation,
   submitKeuanganInput,
   updateReconciliation,
@@ -48,11 +53,14 @@ import type {
   D09CostGapData,
   D10PeriodMetric,
   D10Result,
+  D10SyncJob,
   D11LosReadmisiData,
+  EKlaim510xDashboardSummary,
   JenisRawat,
   KpiTargetStatus,
   NarrativePayload,
   ReconciliationStatus,
+  ReconciliationRecord,
 } from '@/types/casemix'
 
 const appStore = useAppStore()
@@ -67,83 +75,81 @@ const actionFeedback = ref<{ type: 'success' | 'error'; message: string } | null
 const d09 = ref<D09CostGapData | null>(null)
 const d11 = ref<D11LosReadmisiData | null>(null)
 const apiNarrative = ref<NarrativePayload | null>(null)
+const costAsOf = ref<string>()
+const eklaim510x = ref<EKlaim510xDashboardSummary | null>(null)
+const canViewCostClaims = computed(() => Boolean(authStore.user?.permissions?.includes('dashboard:claim_audit')))
+let latestCostLoad = 0
+
+function formatWeight(val?: number | null): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—'
+  return val.toFixed(4)
+}
 
 const d10 = ref<D10Result | null>(null)
 const d10Narrative = ref<NarrativePayload | null>(null)
+let latestD10Load = 0
 
-const exportingCsv = ref<string | null>(null)
+const exportingFile = ref<string | null>(null)
 const busyRowId = ref<number | null>(null)
 
 async function loadData(): Promise<void> {
+  const load = ++latestCostLoad
+  const filters = { ...appStore.filters }
   loading.value = true
-  d10Loading.value = authStore.canAccessD10()
   errorMessage.value = null
-  d10ErrorMessage.value = null
+  void refreshD10Only()
 
   try {
-    const tasks: [
-      Promise<Awaited<ReturnType<typeof fetchCostAnalysis>>>,
-      Promise<Awaited<ReturnType<typeof fetchReconciliationDashboard>> | null>,
-    ] = [
-      fetchCostAnalysis(appStore.filters),
-      authStore.canAccessD10()
-        ? fetchReconciliationDashboard(appStore.filters)
-        : Promise.resolve(null),
-    ]
+    const [costRes, summary510xRes] = await Promise.allSettled([
+      fetchCostAnalysis(filters),
+      fetchEKlaim510xSummary(filters),
+    ])
+    if (load !== latestCostLoad) return
 
-    const [costRes, reconRes] = await Promise.allSettled(tasks)
+    eklaim510x.value = summary510xRes.status === 'fulfilled' ? summary510xRes.value : null
 
     if (costRes.status === 'fulfilled') {
-      d09.value = costRes.value.d09
-      d11.value = costRes.value.d11
-      apiNarrative.value = costRes.value.narrative
+      const result = costRes.value
+      d09.value = result.d09
+      d11.value = result.d11
+      apiNarrative.value = result.narrative
+      costAsOf.value = result.asOfDate
     } else {
       const err = costRes.reason
-      if (err instanceof ApiError) {
-        errorMessage.value = `${err.message} (${err.code})`
-      } else {
-        errorMessage.value = 'Gagal memuat data Analisis Biaya (D09) & LOS/Readmisi (D11).'
-      }
-    }
-
-    if (reconRes.status === 'fulfilled') {
-      if (reconRes.value) {
-        d10.value = reconRes.value.d10
-        d10Narrative.value = reconRes.value.narrative
-      } else {
-        d10.value = null
-        d10Narrative.value = null
-      }
-    } else if (authStore.canAccessD10()) {
-      const err = reconRes.reason
-      if (err instanceof ApiError) {
-        d10ErrorMessage.value = `${err.message} (${err.code})`
-      } else {
-        d10ErrorMessage.value = 'Gagal memuat data Rekonsiliasi & Piutang (D10).'
-      }
+      d09.value = null
+      d11.value = null
+      apiNarrative.value = null
+      costAsOf.value = undefined
+      errorMessage.value = err instanceof ApiError
+        ? `${err.message} (${err.code})`
+        : 'Gagal memuat data Analisis Biaya (D09) & LOS/Readmisi (D11).'
     }
   } finally {
-    loading.value = false
-    d10Loading.value = false
+    if (load === latestCostLoad) loading.value = false
   }
 }
 
 async function refreshD10Only(): Promise<void> {
-  if (!authStore.canAccessD10()) return
-  d10Loading.value = true
+  const load = ++latestD10Load
+  const allowed = authStore.canAccessD10()
+  d10Loading.value = allowed
   d10ErrorMessage.value = null
+  d10.value = null
+  d10Narrative.value = null
+  if (!allowed) return
+
   try {
     const bundle = await fetchReconciliationDashboard(appStore.filters)
+    if (load !== latestD10Load) return
     d10.value = bundle.d10
     d10Narrative.value = bundle.narrative
   } catch (err) {
-    if (err instanceof ApiError) {
-      d10ErrorMessage.value = `${err.message} (${err.code})`
-    } else {
-      d10ErrorMessage.value = 'Gagal memuat ulang data Rekonsiliasi & Piutang (D10).'
-    }
+    if (load !== latestD10Load) return
+    d10ErrorMessage.value = err instanceof ApiError
+      ? `${err.message} (${err.code})`
+      : 'Gagal memuat data Rekonsiliasi & Piutang (D10).'
   } finally {
-    d10Loading.value = false
+    if (load === latestD10Load) d10Loading.value = false
   }
 }
 
@@ -175,7 +181,7 @@ const coverageStatus = computed<KpiTargetStatus>(() => {
 
 const marginStatus = computed<KpiTargetStatus>(() => {
   const gap = d09.value?.total_cost_gap
-  if (gap === null || gap === undefined) return 'NEUTRAL'
+  if (!d09.value?.total_sep || gap === null || gap === undefined) return 'NEUTRAL'
   return gap >= 0 ? 'ON_TARGET' : 'BELOW_TARGET'
 })
 
@@ -187,40 +193,6 @@ const sortedD09Rows = computed(() => {
 })
 
 const d11Rows = computed(() => d11.value?.by_smf ?? [])
-
-const effectiveNarrative = computed<NarrativePayload | null>(() => {
-  if (apiNarrative.value) return apiNarrative.value
-  if (!d09.value && !d11.value) return null
-
-  const gap = d09.value?.total_cost_gap ?? 0
-  const isDeficit = gap < 0
-  const worstSmf = sortedD09Rows.value[0]
-
-  const bullets: string[] = []
-  if (d09.value) {
-    bullets.push(
-      `Rasio coverage Tarif INA-CBG terhadap Biaya Riil RS sebesar ${formatPercent(d09.value.cost_coverage_ratio_pct)} dengan margin ${isDeficit ? 'defisit' : 'surplus'} ${formatRupiah(gap)}.`,
-    )
-    if (worstSmf && worstSmf.cost_gap < 0) {
-      bullets.push(
-        `SMF dengan defisit terdalam: ${worstSmf.smf_label || formatSmfLabel(worstSmf.smf_code)} (${formatRupiah(worstSmf.cost_gap)} dari ${formatInteger(worstSmf.total_sep)} SEP).`,
-      )
-    }
-  }
-  if (d11.value) {
-    bullets.push(
-      `ALOS rawat inap ${formatDecimal(d11.value.alos, 'hari')}, proporsi LOS panjang (> ${longLosThreshold.value} hari) ${formatPercent(d11.value.proporsi_los_panjang_pct)}, dan tingkat readmisi ≤ 30 hari ${formatPercent(d11.value.tingkat_readmisi_30_pct)}.`,
-    )
-  }
-
-  return {
-    severity: isDeficit ? 'WARNING' : 'OK',
-    headline: isDeficit
-      ? `Total Cost Gap menunjukkan defisit ${formatRupiah(gap)} terhadap biaya riil rumah sakit.`
-      : `Total Cost Gap berada pada posisi surplus ${formatRupiah(gap)} terhadap biaya riil rumah sakit.`,
-    bullets,
-  }
-})
 
 /** D09 Horizontal Bar per SMF (Surplus vs Defisit) */
 const d09ChartOption = computed<EChartsCoreOption | null>(() => {
@@ -393,29 +365,25 @@ const d10RealisasiStatus = computed<KpiTargetStatus>(() => {
   return pct >= 90 ? 'ON_TARGET' : 'BELOW_TARGET'
 })
 
+const d10HasBA = computed(() => d10Periods.value.some((period) => period.tgl_ba))
+
 const d10PiutangStatus = computed<KpiTargetStatus>(() => {
-  if (!d10.value) return 'NEUTRAL'
-  if (d10.value.overdue_piutang_count > 0) return 'BELOW_TARGET'
-  return d10.value.total_piutang === 0 ? 'ON_TARGET' : 'NEUTRAL'
+  const data = d10.value
+  if (!data || !d10HasBA.value) return 'NEUTRAL'
+  if (data.overdue_piutang_count > 0) return 'BELOW_TARGET'
+  return data.total_piutang === 0 ? 'ON_TARGET' : 'NEUTRAL'
 })
 
-const effectiveD10Narrative = computed<NarrativePayload | null>(() => {
-  if (d10Narrative.value) return d10Narrative.value
-  if (!d10.value) return null
+const d10PeriodLabel = computed(() => appStore.filters.bulan
+  ? formatPeriodLabel(appStore.filters.tahun, appStore.filters.bulan)
+  : `Jan–Des ${appStore.filters.tahun}`)
 
-  const r = d10.value
-  const hasOverdue = r.overdue_piutang_count > 0
-  return {
-    severity: hasOverdue ? 'CRITICAL' : r.total_piutang > 0 ? 'WARNING' : 'OK',
-    headline: hasOverdue
-      ? `Terdapat ${formatInteger(r.overdue_piutang_count)} periode piutang lewat jatuh tempo senilai ${formatRupiah(r.overdue_piutang_nominal)}.`
-      : `Realisasi pembayaran klaim BPJS mencapai ${formatPercent(r.rasio_realisasi_bayar_pct)} dari nilai Berita Acara.`,
-    bullets: [
-      `Total diajukan ${formatRupiah(r.total_diajukan)}, disetujui BA ${formatRupiah(r.total_disetujui_ba)} (selisih BA ${formatRupiah(r.total_selisih_ba)}).`,
-      `Total dibayar Keuangan ${formatRupiah(r.total_dibayar)} dengan sisa piutang berjalan ${formatRupiah(r.total_piutang)}.`,
-    ],
-  }
-})
+const d10PaymentLabels: Record<D10PeriodMetric['status_jatuh_tempo'], string> = {
+  MENUNGGU_BA: 'Menunggu BA',
+  BELUM_JATUH_TEMPO: 'Belum Jatuh Tempo',
+  LEWAT_JATUH_TEMPO: 'Lewat Jatuh Tempo',
+  LUNAS: 'Lunas',
+}
 
 function formatPeriodLabel(tahun: number, bulan: number): string {
   const m = SHORT_MONTH_LABELS[(bulan - 1 + 12) % 12] ?? `Bln ${bulan}`
@@ -425,18 +393,18 @@ function formatPeriodLabel(tahun: number, bulan: number): string {
 function reconStatusMeta(status: ReconciliationStatus): { label: string; badgeClass: string } {
   if (status === 'APPROVED_CMX') {
     return {
-      label: 'APPROVED_CMX (Closed)',
+      label: 'Disetujui Casemix',
       badgeClass: 'bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300',
     }
   }
   if (status === 'VERIFIED_KEU') {
     return {
-      label: 'VERIFIED_KEU',
+      label: 'Diverifikasi Keuangan',
       badgeClass: 'bg-sky-100 text-sky-800 ring-1 ring-sky-300',
     }
   }
   return {
-    label: 'DRAFT',
+    label: 'Draft',
     badgeClass: 'bg-amber-100 text-amber-800 ring-1 ring-amber-300',
   }
 }
@@ -459,10 +427,10 @@ const d10ChartOption = computed<EChartsCoreOption | null>(() => {
         return [
           `<div style="font-weight:700;margin-bottom:4px">${formatPeriodLabel(p.tahun, p.bulan)} (${p.status})</div>`,
           `<div>Diajukan: <strong>${formatRupiah(p.total_diajukan)}</strong></div>`,
-          `<div>Disetujui BA: <strong>${formatRupiah(p.total_disetujui_ba)}</strong></div>`,
+          `<div>Disetujui BA: <strong>${formatRupiah(p.tgl_ba ? p.total_disetujui_ba : null)}</strong></div>`,
           `<div>Dibayar: <strong>${formatRupiah(p.total_dibayar)}</strong></div>`,
-          `<div>Selisih BA: <strong>${formatRupiah(p.selisih_ba)}</strong></div>`,
-          `<div>Piutang Berjalan: <strong style="color:${p.is_overdue ? '#e11d48' : '#0f172a'}">${formatRupiah(p.piutang)}</strong>${p.is_overdue ? ' (LEWAT JATUH TEMPO)' : ''}</div>`,
+          `<div>Selisih BA: <strong>${formatRupiah(p.tgl_ba ? p.selisih_ba : null)}</strong></div>`,
+          `<div>Piutang Berjalan: <strong style="color:${p.is_overdue ? '#e11d48' : '#0f172a'}">${formatRupiah(p.tgl_ba ? p.piutang : null)}</strong> · ${d10PaymentLabels[p.status_jatuh_tempo] ?? '—'}</div>`,
         ].join('')
       },
     },
@@ -499,7 +467,7 @@ const d10ChartOption = computed<EChartsCoreOption | null>(() => {
         type: 'bar',
         barMaxWidth: 20,
         itemStyle: { color: '#0284c7', borderRadius: [4, 4, 0, 0] },
-        data: d10Periods.value.map((p) => p.total_disetujui_ba),
+        data: d10Periods.value.map((p) => p.tgl_ba ? p.total_disetujui_ba : null),
       },
       {
         name: 'Dibayar',
@@ -516,20 +484,21 @@ const d10ChartOption = computed<EChartsCoreOption | null>(() => {
 // CSV Exports (DIREKSI, KEPALA_PENJAMINAN, KEUANGAN)
 // ---------------------------------------------------------------------------
 
-async function handleExportCsv(type: 'reconciliations' | 'claims-summary'): Promise<void> {
-  exportingCsv.value = type
+async function handleExport(type: 'reconciliations' | 'claims-summary'): Promise<void> {
+  exportingFile.value = type
   actionFeedback.value = null
   const tahun = appStore.filters.tahun
   const bulanPart = appStore.filters.bulan ? `_b${String(appStore.filters.bulan).padStart(2, '0')}` : ''
   const endpoint =
-    type === 'reconciliations' ? '/exports/reconciliations.csv' : '/exports/claims-summary.csv'
+    type === 'reconciliations' ? '/exports/reconciliations.csv' : '/exports/claims-summary.xlsx'
   const filename =
     type === 'reconciliations'
       ? `rekonsiliasi_piutang_${tahun}${bulanPart}.csv`
-      : `rekap_klaim_${tahun}${bulanPart}.csv`
+      : `rekap_klaim_${tahun}${bulanPart}.xlsx`
 
   try {
-    await downloadCsvExport(endpoint, filename, {
+    const download = type === 'reconciliations' ? downloadCsvExport : downloadXlsxFile
+    await download(endpoint, filename, {
       tahun: appStore.filters.tahun,
       bulan: appStore.filters.bulan ?? undefined,
       jenis_rawat:
@@ -551,10 +520,10 @@ async function handleExportCsv(type: 'reconciliations' | 'claims-summary'): Prom
       message:
         err instanceof ApiError
           ? `${err.message} (${err.code})`
-          : 'Gagal mengunduh berkas CSV. Periksa koneksi atau izin peran Anda.',
+          : 'Gagal mengunduh berkas. Periksa koneksi atau izin peran Anda.',
     }
   } finally {
-    exportingCsv.value = null
+    exportingFile.value = null
   }
 }
 
@@ -564,6 +533,8 @@ async function handleExportCsv(type: 'reconciliations' | 'claims-summary'): Prom
 
 interface DraftItemRow {
   id?: number
+  nilai_dibayar?: number
+  penjelasan_selisih?: string
   jenis_rawat: JenisRawat
   nomor_ba: string
   jumlah_berkas: number
@@ -576,6 +547,7 @@ const draftSaving = ref(false)
 const draftLoadingDetail = ref(false)
 const draftModalError = ref<string | null>(null)
 const editingReconId = ref<number | null>(null)
+const draftFromVKlaim = ref(false)
 
 const draftForm = reactive({
   tahun: appStore.filters.tahun,
@@ -595,9 +567,10 @@ const draftTotalDisetujuiBa = computed(() =>
     0,
   ),
 )
-const draftSelisihBa = computed(() => draftTotalDiajukan.value - draftTotalDisetujuiBa.value)
+const draftSelisihBa = computed(() => draftForm.tgl_ba ? draftTotalDiajukan.value - draftTotalDisetujuiBa.value : 0)
 
 function openCreateDraftModal(): void {
+  draftFromVKlaim.value = false
   editingReconId.value = null
   draftModalError.value = null
   draftForm.tahun = appStore.filters.tahun
@@ -613,6 +586,7 @@ function openCreateDraftModal(): void {
 }
 
 async function openEditDraftModal(period: D10PeriodMetric): Promise<void> {
+  draftFromVKlaim.value = false
   editingReconId.value = period.id
   draftModalError.value = null
   draftLoadingDetail.value = true
@@ -634,21 +608,7 @@ async function openEditDraftModal(period: D10PeriodMetric): Promise<void> {
 
   try {
     const detail = await getReconciliation(period.id)
-    draftForm.tahun = detail.tahun
-    draftForm.bulan_pelayanan = detail.bulan_pelayanan ?? detail.bulan ?? period.bulan
-    draftForm.tgl_kirim = detail.tgl_kirim ?? ''
-    draftForm.tgl_ba = detail.tgl_ba ?? ''
-    draftForm.penjelasan_selisih = detail.penjelasan_selisih ?? ''
-    if (Array.isArray(detail.items) && detail.items.length > 0) {
-      draftForm.items = detail.items.map((it) => ({
-        id: it.id,
-        jenis_rawat: it.jenis_rawat,
-        nomor_ba: it.nomor_ba ?? '',
-        jumlah_berkas: it.jumlah_berkas ?? 0,
-        nilai_diajukan: it.nilai_diajukan ?? 0,
-        nilai_disetujui_ba: it.nilai_disetujui_ba ?? 0,
-      }))
-    }
+    setDraftDetail(detail, period.bulan)
   } catch (err) {
     draftModalError.value =
       err instanceof ApiError
@@ -656,6 +616,83 @@ async function openEditDraftModal(period: D10PeriodMetric): Promise<void> {
         : 'Gagal memuat rincian item rekonsiliasi.'
   } finally {
     draftLoadingDetail.value = false
+  }
+}
+
+function setDraftDetail(detail: ReconciliationRecord, fallbackMonth: number): void {
+  draftForm.tahun = detail.tahun
+  draftForm.bulan_pelayanan = detail.bulan_pelayanan ?? detail.bulan ?? fallbackMonth
+  draftForm.tgl_kirim = detail.tgl_kirim ?? ''
+  draftForm.tgl_ba = detail.tgl_ba ?? ''
+  draftForm.penjelasan_selisih = detail.penjelasan_selisih ?? ''
+  if (Array.isArray(detail.items) && detail.items.length > 0) {
+    draftForm.items = detail.items.map((it) => ({
+      id: it.id,
+      jenis_rawat: it.jenis_rawat,
+      nomor_ba: it.nomor_ba ?? '',
+      jumlah_berkas: it.jumlah_berkas ?? 0,
+      nilai_diajukan: it.nilai_diajukan ?? 0,
+      nilai_disetujui_ba: it.nilai_disetujui_ba ?? 0,
+      nilai_dibayar: it.nilai_dibayar ?? 0,
+      penjelasan_selisih: it.penjelasan_selisih ?? undefined,
+    }))
+  }
+}
+
+const applyingVKlaim = ref(false)
+
+async function openDraftFromVKlaim(job: D10SyncJob): Promise<void> {
+  const groups = job.report?.groups.filter((group) => group.layak > 0) ?? []
+  if (!authStore.canManageReconciliationDraft() || !groups.length || groups.some((group) => group.layak_nominal_kosong)) return
+  applyingVKlaim.value = true
+  actionFeedback.value = null
+
+  try {
+    const periods = await listReconciliations({ tahun: job.tahun })
+    const existing = periods.find((period) => (period.bulan_pelayanan ?? period.bulan) === job.bulan)
+    const detail = existing ? await getReconciliation(existing.id) : undefined
+    if (detail && detail.status !== 'DRAFT') {
+      actionFeedback.value = { type: 'error', message: 'Periode sudah diverifikasi atau ditutup. Rekap V-Klaim tersedia untuk ditelaah.' }
+      return
+    }
+    for (const group of groups) {
+      const items = (detail?.items ?? []).filter((item) => item.jenis_rawat === group.jenis_rawat)
+      if (items.length > 1 || items.some((item) => item.nilai_dibayar > 0 ||
+          (item.nilai_disetujui_ba > 0 && item.nilai_disetujui_ba !== group.persetujuan_layak))) {
+        actionFeedback.value = { type: 'error', message: `Rincian ${group.jenis_rawat} perlu dicocokkan per BA karena ada beberapa item, pembayaran, atau nominal BA berbeda. Gunakan hasil V-Klaim sebagai referensi saat mengedit draft.` }
+        return
+      }
+    }
+
+    openCreateDraftModal()
+    draftFromVKlaim.value = true
+    draftForm.tahun = job.tahun
+    draftForm.bulan_pelayanan = job.bulan
+    if (detail) {
+      editingReconId.value = detail.id
+      setDraftDetail(detail, job.bulan)
+    } else {
+      draftForm.items = []
+    }
+
+    for (const group of groups) {
+      const values = {
+        jenis_rawat: group.jenis_rawat,
+        jumlah_berkas: group.layak,
+        nilai_diajukan: group.pengajuan_layak,
+        nilai_disetujui_ba: group.persetujuan_layak,
+      }
+      const existingItem = draftForm.items.find((item) => item.jenis_rawat === group.jenis_rawat)
+      if (existingItem) Object.assign(existingItem, values)
+      else draftForm.items.push({ nomor_ba: '', ...values })
+    }
+  } catch (err) {
+    actionFeedback.value = {
+      type: 'error',
+      message: err instanceof ApiError ? err.message : 'Draft rekonsiliasi tidak dapat dibuka.',
+    }
+  } finally {
+    applyingVKlaim.value = false
   }
 }
 
@@ -670,7 +707,7 @@ function addDraftItemRow(): void {
 }
 
 function removeDraftItemRow(index: number): void {
-  if (draftForm.items.length <= 1) return
+  if (draftForm.items.length <= 1 || (draftForm.items[index]?.nilai_dibayar ?? 0) > 0) return
   draftForm.items.splice(index, 1)
 }
 
@@ -708,6 +745,7 @@ async function submitDraftForm(): Promise<void> {
         jumlah_berkas: Math.max(0, Math.round(Number(it.jumlah_berkas) || 0)),
         nilai_diajukan: Math.max(0, Math.round(Number(it.nilai_diajukan) || 0)),
         nilai_disetujui_ba: Math.max(0, Math.round(Number(it.nilai_disetujui_ba) || 0)),
+        penjelasan_selisih: it.penjelasan_selisih,
       })),
     }
 
@@ -979,30 +1017,51 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
 
     <!-- Jawaban Singkat D09 & D11 -->
     <NarrativeCard
-      :narrative="effectiveNarrative"
+      :narrative="apiNarrative"
       title="Jawaban Singkat — Analisis Biaya (D09) & LOS/Readmisi (D11)"
-      subtitle="Ringkasan margin tarif INA-CBG terhadap biaya riil RS, ALOS, dan readmisi 30 hari"
+      subtitle="Tarif INA-CBG dan biaya SIMRS pada SEP yang dapat dibandingkan, serta indikator rawat inap"
       :loading="loading"
     />
 
     <!-- D09 Section: Cost Gap -->
     <section class="space-y-4">
+      <div v-if="d09 && !loading" class="card-surface space-y-2 p-4">
+        <p class="text-sm font-semibold text-slate-900">{{ formatInteger(d09.total_sep) }} SEP dapat dibandingkan</p>
+        <p class="text-xs text-slate-600">
+          Perbandingan memakai tarif INA-CBG dan biaya SIMRS yang sama-sama positif.
+          <span v-if="costAsOf">Tanggal acuan {{ costAsOf }} WITA.</span>
+        </p>
+        <dl class="grid gap-3 text-sm sm:grid-cols-3">
+          <div>
+            <dt class="text-xs text-slate-600">Biaya ada, tarif belum tersedia</dt>
+            <dd class="font-semibold">{{ formatInteger(d09.missing_tariff_sep) }} SEP · {{ formatRupiah(d09.cost_without_tariff) }}</dd>
+          </div>
+          <div>
+            <dt class="text-xs text-slate-600">Tarif ada, biaya belum tersedia</dt>
+            <dd class="font-semibold">{{ formatInteger(d09.missing_cost_sep) }} SEP · {{ formatRupiah(d09.tariff_without_cost) }}</dd>
+          </div>
+          <div>
+            <dt class="text-xs text-slate-600">Tarif dan biaya belum tersedia</dt>
+            <dd class="font-semibold">{{ formatInteger(d09.missing_both_sep) }} SEP</dd>
+          </div>
+        </dl>
+      </div>
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard
           code="D09"
           label="Rasio Tarif vs Biaya RS"
           :value="d09?.cost_coverage_ratio_pct ?? null"
           format="percent"
-          target-label="Target ≥ 100,00% (Surplus)"
+          target-label="Tarif menutup biaya mulai 100%"
           :status="coverageStatus"
           :loading="loading"
         />
         <KpiCard
           code="D09"
           label="Margin Surplus / Defisit"
-          :value="d09?.total_cost_gap ?? null"
+          :value="d09?.total_sep ? d09.total_cost_gap : null"
           format="rupiah"
-          target-label="Tarif INA-CBG − Biaya Riil RS"
+          target-label="Tarif INA-CBG − biaya SIMRS"
           :status="marginStatus"
           :delta-text="
             d09?.cost_gap_per_kasus !== null && d09?.cost_gap_per_kasus !== undefined
@@ -1015,16 +1074,16 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
         <KpiCard
           code="D09"
           label="Total Tarif INA-CBG"
-          :value="d09?.total_tarif_inacbg ?? null"
+          :value="d09?.total_sep ? d09.total_tarif_inacbg : null"
           format="rupiah"
-          target-label="Rupiah utuh (BIGINT)"
+          target-label="SEP yang dapat dibandingkan"
           :delta-text="d09 ? `${formatInteger(d09.total_sep)} SEP` : null"
           :loading="loading"
         />
         <KpiCard
           code="D09"
-          label="Total Biaya Riil RS"
-          :value="d09?.total_biaya_riil_rs ?? null"
+          label="Total Biaya SIMRS"
+          :value="d09?.total_sep ? d09.total_biaya_riil_rs : null"
           format="rupiah"
           target-label="Billing agregat SIMRS"
           :loading="loading"
@@ -1048,14 +1107,116 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
           :option="d09ChartOption"
           :loading="loading"
           height="320px"
-          empty-text="Belum ada data Cost Gap per SMF untuk filter yang dipilih."
+          empty-text="Belum ada SEP yang dapat dibandingkan pada filter ini."
           aria-label="Grafik batang horizontal D09 Cost Gap per SMF"
         />
+        <CostClaimDetails
+          v-if="!loading && costAsOf && d09?.by_case_group.length"
+          :filters="appStore.filters"
+          :as-of-date="costAsOf"
+          :groups="d09.by_case_group"
+          :can-view-claims="canViewCostClaims"
+        />
+      </div>
+
+      <!-- Kontribusi Top-Up iDRG & Bobot KRIS (E-Klaim 5.10.x — Additive) -->
+      <div class="card-surface print-avoid-break space-y-4 p-5">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-bold text-slate-900">
+              Kontribusi Top-Up iDRG &amp; Bobot KRIS (E-Klaim 5.10.x)
+            </h2>
+            <p class="text-xs text-slate-500">
+              Ringkasan nominal top-up iDRG (rupiah bulat) dan rata-rata bobot KRIS dari SEP yang telah tersinkron.
+            </p>
+          </div>
+          <span class="badge-pill bg-tealcare-50 text-tealcare-700 ring-1 ring-teal-200">
+            {{ formatInteger(eklaim510x?.total_synced_claims ?? 0) }} SEP Tersinkron
+          </span>
+        </div>
+
+        <div
+          v-if="!eklaim510x || eklaim510x.total_synced_claims === 0"
+          class="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-4 py-4 text-xs text-slate-600"
+        >
+          Belum ada data sinkronisasi E-Klaim 5.10.x untuk menghitung kontribusi top-up iDRG dan bobot KRIS pada filter ini.
+        </div>
+
+        <template v-else>
+          <dl class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div class="rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+              <dt class="text-[11px] font-medium text-slate-600">Total Tarif Top-Up iDRG</dt>
+              <dd class="mt-1 text-base font-bold tabular-nums text-slate-900">
+                {{ formatRupiah(eklaim510x.topup_kris_summary.total_topup_tarif) }}
+              </dd>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+              <dt class="text-[11px] font-medium text-slate-600">SEP dengan Top-Up</dt>
+              <dd class="mt-1 text-base font-bold tabular-nums text-slate-900">
+                {{ formatInteger(eklaim510x.topup_kris_summary.claims_with_topup) }}
+                <span class="text-xs font-normal text-slate-500">SEP</span>
+              </dd>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+              <dt class="text-[11px] font-medium text-slate-600">Rata-rata Cost Weight</dt>
+              <dd class="mt-1 font-mono text-base font-bold tabular-nums text-slate-900">
+                {{ formatWeight(eklaim510x.topup_kris_summary.avg_cost_weight) }}
+              </dd>
+            </div>
+            <div class="rounded-lg border border-clinical-200 bg-clinical-50/60 px-3.5 py-2.5">
+              <dt class="text-[11px] font-medium text-clinical-800">Rata-rata KRIS Cost Weight</dt>
+              <dd class="mt-1 font-mono text-base font-bold tabular-nums text-clinical-900">
+                {{ formatWeight(eklaim510x.topup_kris_summary.avg_kris_cost_weight) }}
+              </dd>
+            </div>
+          </dl>
+
+          <div
+            v-if="eklaim510x.topup_kris_summary.by_smf.length > 0"
+            class="overflow-x-auto rounded-lg border border-slate-200"
+          >
+            <table class="min-w-full divide-y divide-slate-200 text-xs">
+              <thead class="bg-slate-50 text-left font-semibold uppercase tracking-wide text-slate-600">
+                <tr>
+                  <th scope="col" class="px-3.5 py-2.5">SMF</th>
+                  <th scope="col" class="px-3.5 py-2.5 text-right">SEP Top-Up</th>
+                  <th scope="col" class="px-3.5 py-2.5 text-right">Total Tarif Top-Up</th>
+                  <th scope="col" class="px-3.5 py-2.5 text-right">Avg Cost Weight</th>
+                  <th scope="col" class="px-3.5 py-2.5 text-right">Avg KRIS CW</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100 bg-white text-slate-700">
+                <tr
+                  v-for="row in eklaim510x.topup_kris_summary.by_smf"
+                  :key="row.smf_code"
+                  class="hover:bg-slate-50/70"
+                >
+                  <td class="px-3.5 py-2 font-semibold text-slate-900">{{ formatSmfLabel(row.smf_code) }}</td>
+                  <td class="px-3.5 py-2 text-right tabular-nums">{{ formatInteger(row.claims_with_topup) }}</td>
+                  <td class="px-3.5 py-2 text-right font-semibold tabular-nums text-slate-900">
+                    {{ formatRupiah(row.total_topup_tarif) }}
+                  </td>
+                  <td class="px-3.5 py-2 text-right font-mono tabular-nums">{{ formatWeight(row.avg_cost_weight) }}</td>
+                  <td class="px-3.5 py-2 text-right font-mono font-semibold tabular-nums text-clinical-800">
+                    {{ formatWeight(row.avg_kris_cost_weight) }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
       </div>
     </section>
 
     <!-- D11 Section: ALOS, LOS Panjang & Readmisi <= 30 Hari -->
-    <section class="space-y-4">
+    <p v-if="appStore.filters.jenis_rawat === 'RJ'" class="card-surface p-4 text-sm text-slate-600">
+      D11 tersedia untuk Rawat Inap. Pilih Rawat Inap atau Semua Jenis Rawat untuk melihat indikatornya.
+    </p>
+    <section v-else class="space-y-4">
+      <p class="text-xs text-slate-600">
+        Readmisi mengikuti penanda SIMRS. Pada adapter Khanza, episode ditandai bila pasien masuk kembali 1–30 hari
+        setelah episode rawat inap sebelumnya, termasuk kemungkinan masuk kembali terencana.
+      </p>
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard
           code="D11"
@@ -1078,10 +1239,10 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
         />
         <KpiCard
           code="D11"
-          label="Tingkat Readmisi ≤ 30 Hari"
+          label="Episode Terdeteksi Readmisi"
           :value="d11?.tingkat_readmisi_30_pct ?? null"
           format="percent"
-          target-label="Kalkulasi SIMRS (Zero PII)"
+          target-label="Proporsi dari seluruh SEP rawat inap"
           :delta-text="d11 ? `${formatInteger(d11.readmisi_30_count)} kasus readmisi` : null"
           :loading="loading"
         />
@@ -1176,6 +1337,14 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
           </table>
         </div>
       </div>
+      <div v-if="!loading && costAsOf && d11?.total_ri && canViewCostClaims" class="card-surface p-4">
+        <CostClaimDetails
+          :filters="appStore.filters"
+          :as-of-date="costAsOf"
+          :long-los-threshold="longLosThreshold"
+          :can-view-claims="canViewCostClaims"
+        />
+      </div>
     </section>
 
     <!-- D10 Rekonsiliasi & Piutang (Gelombang 3 — RBAC Guarded) -->
@@ -1193,10 +1362,7 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
               </span>
             </div>
             <p class="mt-1 text-xs text-slate-500">
-              Pemisahan wewenang ketat: Casemix (<code class="font-mono">KEPALA_PENJAMINAN</code> /
-              <code class="font-mono">VERIFIKATOR</code>) mengelola pengajuan &amp; BA; Bagian Keuangan
-              (<code class="font-mono">KEUANGAN</code>) menginput pembayaran &amp; verifikasi;
-              <code class="font-mono">KEPALA_PENJAMINAN</code> melakukan closing &amp; reopen.
+              {{ d10PeriodLabel }} · Seluruh SMF dan jenis rawat
             </p>
           </div>
 
@@ -1204,24 +1370,24 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
             <template v-if="authStore.canExportFinancialCsv()">
               <button
                 type="button"
-                :disabled="exportingCsv !== null"
+                :disabled="exportingFile !== null"
                 class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm transition-colors hover:bg-slate-50 disabled:opacity-60"
-                @click="handleExportCsv('reconciliations')"
+                @click="handleExport('reconciliations')"
               >
                 <Download class="h-3.5 w-3.5 text-clinical-600" />
                 <span>
-                  {{ exportingCsv === 'reconciliations' ? 'Mengunduh...' : 'Export CSV Rekonsiliasi' }}
+                  {{ exportingFile === 'reconciliations' ? 'Mengunduh...' : 'Export CSV Rekonsiliasi' }}
                 </span>
               </button>
               <button
                 type="button"
-                :disabled="exportingCsv !== null"
+                :disabled="exportingFile !== null"
                 class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm transition-colors hover:bg-slate-50 disabled:opacity-60"
-                @click="handleExportCsv('claims-summary')"
+                @click="handleExport('claims-summary')"
               >
                 <FileSpreadsheet class="h-3.5 w-3.5 text-emerald-600" />
                 <span>
-                  {{ exportingCsv === 'claims-summary' ? 'Mengunduh...' : 'Export CSV Rekap Klaim' }}
+                  {{ exportingFile === 'claims-summary' ? 'Mengunduh...' : 'Ekspor Excel Rekap Klaim' }}
                 </span>
               </button>
             </template>
@@ -1285,69 +1451,81 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
         </div>
       </div>
 
-      <!-- D10 NarrativeCard -->
+      <D10VKlaimSync
+        v-if="authStore.canManageReconciliationDraft() || authStore.canInputKeuangan()"
+        :initial-year="appStore.filters.tahun"
+        :initial-month="appStore.filters.bulan"
+        :can-apply="authStore.canManageReconciliationDraft()"
+        :applying="applyingVKlaim"
+        @apply="openDraftFromVKlaim"
+      />
+
       <NarrativeCard
-        :narrative="effectiveD10Narrative"
+        v-if="d10Periods.length > 0 || d10Loading"
+        :narrative="d10Narrative"
         title="Jawaban Singkat — Rekonsiliasi & Piutang Klaim (D10)"
-        subtitle="Status realisasi pembayaran BPJS, selisih Berita Acara, dan piutang lewat jatuh tempo"
         :loading="d10Loading"
       />
 
-      <!-- D10 KPI Cards -->
-      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
+      <div v-if="d10 && !d10Loading && !d10ErrorMessage && d10Periods.length === 0" class="card-surface p-4 text-sm text-slate-600">
+        Belum ada rekonsiliasi untuk {{ d10PeriodLabel }}.
+      </div>
+
+      <p v-if="d10Periods.some((period) => period.status !== 'APPROVED_CMX')" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+        Ringkasan mencakup {{ formatInteger(d10Periods.filter((period) => period.status !== 'APPROVED_CMX').length) }} periode
+        yang belum disetujui Casemix. Angka periode tersebut masih bersifat sementara.
+      </p>
+
+      <div v-if="d10Periods.length > 0 || d10Loading" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
         <KpiCard
           code="D10"
           label="Total Diajukan"
           :value="d10?.total_diajukan ?? null"
           format="rupiah"
-          target-label="Pengajuan Casemix"
           :delta-text="`${formatInteger(d10Periods.length)} periode tercatat`"
           :loading="d10Loading"
         />
         <KpiCard
           code="D10"
-          label="Disetujui Berita Acara"
-          :value="d10?.total_disetujui_ba ?? null"
+          label="Pengajuan Menunggu BA"
+          :value="d10?.menunggu_ba_nominal ?? null"
           format="rupiah"
-          target-label="Nilai BA BPJS"
-          :delta-text="d10 ? `Selisih BA: ${formatRupiah(d10.total_selisih_ba)}` : null"
-          :delta-tone="d10 && d10.total_selisih_ba > 0 ? 'negative' : 'neutral'"
+          :delta-text="d10 ? `${formatInteger(d10.menunggu_ba_count)} periode` : null"
           :loading="d10Loading"
         />
         <KpiCard
           code="D10"
-          label="Total Dibayar"
+          label="Disetujui Berita Acara"
+          :value="d10HasBA ? d10?.total_disetujui_ba : null"
+          format="rupiah"
+          :delta-text="d10 && d10HasBA ? `Selisih periode ber-BA ${formatRupiah(d10.total_selisih_ba)}` : null"
+          :loading="d10Loading"
+        />
+        <KpiCard
+          code="D10"
+          label="Pembayaran Tercatat"
           :value="d10?.total_dibayar ?? null"
           format="rupiah"
-          target-label="Realisasi Bagian Keuangan"
-          delta-tone="positive"
-          :loading="d10Loading"
-        />
-        <KpiCard
-          code="D10"
-          label="Rasio Realisasi Bayar"
-          :value="d10?.rasio_realisasi_bayar_pct ?? null"
-          format="percent"
-          target-label="Dibayar / Disetujui BA"
+          :target-label="d10?.rasio_realisasi_bayar_pct != null ? `${formatPercent(d10.rasio_realisasi_bayar_pct)} nilai BA terlunasi` : undefined"
           :status="d10RealisasiStatus"
           :loading="d10Loading"
         />
         <KpiCard
           code="D10"
-          label="Piutang Berjalan"
-          :value="d10?.total_piutang ?? null"
+          label="Piutang Berdasarkan BA"
+          :value="d10HasBA ? d10?.total_piutang : null"
           format="rupiah"
-          target-label="Disetujui BA − Dibayar"
           :status="d10PiutangStatus"
-          :delta-text="
-            d10 && d10.overdue_piutang_count > 0
-              ? `${formatInteger(d10.overdue_piutang_count)} overdue (${formatRupiahCompact(d10.overdue_piutang_nominal)})`
-              : 'Tidak ada piutang overdue'
-          "
-          :delta-tone="d10 && d10.overdue_piutang_count > 0 ? 'negative' : 'positive'"
+          :target-label="d10 && d10HasBA ? `Belum jatuh tempo ${formatRupiah(d10.belum_jatuh_tempo_nominal)}` : undefined"
+          :delta-text="d10 && d10HasBA ? `Lewat jatuh tempo ${formatRupiah(d10.overdue_piutang_nominal)}` : null"
+          :delta-tone="d10 && d10.overdue_piutang_count > 0 ? 'negative' : 'neutral'"
           :loading="d10Loading"
         />
       </div>
+
+      <p v-if="d10 && d10.total_kelebihan_bayar > 0" class="rounded-lg bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
+        Kelebihan bayar {{ formatRupiah(d10.total_kelebihan_bayar) }}
+      </p>
 
       <!-- D10 ECharts Grouped Bar Chart -->
       <div class="card-surface print-avoid-break p-5">
@@ -1393,7 +1571,8 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
             <thead class="border-b border-slate-200/80 bg-slate-50/80 text-left table-th">
               <tr>
                 <th class="px-4 py-3">Periode</th>
-                <th class="px-4 py-3">Status</th>
+                <th class="px-4 py-3">Status Persetujuan</th>
+                <th class="px-4 py-3">Status Pembayaran</th>
                 <th class="px-4 py-3">Tgl BA / Jatuh Tempo</th>
                 <th class="px-4 py-3 text-right">Diajukan</th>
                 <th class="px-4 py-3 text-right">Disetujui BA</th>
@@ -1404,7 +1583,7 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
             </thead>
             <tbody class="divide-y divide-slate-100 bg-white text-slate-700">
               <tr v-if="d10Periods.length === 0">
-                <td colspan="8" class="px-4 py-8 text-center text-slate-500">
+                <td colspan="9" class="px-4 py-8 text-center text-slate-500">
                   Belum ada data rekonsiliasi untuk tahun {{ appStore.filters.tahun }}.
                   <span v-if="authStore.canManageReconciliationDraft()">
                     Klik <strong>Buat Draft Rekonsiliasi</strong> untuk memulai.
@@ -1438,16 +1617,16 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
                     Catatan: {{ period.penjelasan_selisih }}
                   </div>
                 </td>
+                <td class="px-4 py-3" :class="period.is_overdue ? 'font-semibold text-rose-700' : 'text-slate-700'">
+                  {{ d10PaymentLabels[period.status_jatuh_tempo] ?? '—' }}
+                  <div v-if="period.hari_terlambat > 0" class="text-[11px]">
+                    {{ formatInteger(period.hari_terlambat) }} hari
+                  </div>
+                </td>
                 <td class="px-4 py-3 tabular-nums">
                   <div>BA: <strong>{{ period.tgl_ba || '—' }}</strong></div>
                   <div class="text-[11px]" :class="period.is_overdue ? 'font-bold text-rose-700' : 'text-slate-500'">
                     JT: {{ period.tgl_jatuh_tempo || '—' }}
-                    <span
-                      v-if="period.is_overdue"
-                      class="ml-1 inline-block rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800"
-                    >
-                      OVERDUE
-                    </span>
                   </div>
                   <div v-if="period.tgl_bayar" class="text-[11px] text-emerald-700">
                     Bayar: {{ period.tgl_bayar }}
@@ -1457,9 +1636,9 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
                   {{ formatRupiah(period.total_diajukan) }}
                 </td>
                 <td class="px-4 py-3 text-right tabular-nums">
-                  <div class="font-semibold text-slate-900">{{ formatRupiah(period.total_disetujui_ba) }}</div>
+                  <div class="font-semibold text-slate-900">{{ formatRupiah(period.tgl_ba ? period.total_disetujui_ba : null) }}</div>
                   <div
-                    v-if="period.selisih_ba !== 0"
+                    v-if="period.tgl_ba && period.selisih_ba !== 0"
                     class="text-[11px]"
                     :class="period.selisih_ba > 0 ? 'text-amber-700' : 'text-emerald-700'"
                   >
@@ -1473,7 +1652,10 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
                   class="px-4 py-3 text-right font-bold tabular-nums"
                   :class="period.is_overdue ? 'text-rose-700' : period.piutang > 0 ? 'text-amber-700' : 'text-emerald-700'"
                 >
-                  {{ formatRupiah(period.piutang) }}
+                  {{ formatRupiah(period.tgl_ba ? period.piutang : null) }}
+                  <div v-if="period.kelebihan_bayar > 0" class="text-[11px] font-medium text-amber-800">
+                    Lebih bayar {{ formatRupiah(period.kelebihan_bayar) }}
+                  </div>
                 </td>
                 <td class="no-print px-4 py-3 text-right">
                   <div class="flex flex-wrap items-center justify-end gap-1.5">
@@ -1533,7 +1715,7 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
                       @click="openReopenModal(period)"
                     >
                       <RotateCcw class="h-3 w-3" />
-                      <span>Reopen</span>
+                      <span>Buka Ulang</span>
                     </button>
 
                     <!-- Read-only indicator when no action available for current role/status -->
@@ -1565,7 +1747,7 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
       aria-labelledby="draft-modal-title"
       class="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
     >
-      <div class="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-xl">
+      <div class="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200/80 bg-white shadow-xl">
         <div class="flex items-center justify-between border-b border-slate-200 px-5 py-4">
           <div>
             <h3 id="draft-modal-title" class="text-sm font-bold text-slate-900">
@@ -1607,7 +1789,7 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
                   min="2020"
                   max="2035"
                   required
-                  :disabled="editingReconId !== null"
+                  :disabled="editingReconId !== null || draftFromVKlaim"
                   class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-100"
                 />
               </label>
@@ -1617,7 +1799,7 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
                 <select
                   v-model.number="draftForm.bulan_pelayanan"
                   required
-                  :disabled="editingReconId !== null"
+                  :disabled="editingReconId !== null || draftFromVKlaim"
                   class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-100"
                 >
                   <option v-for="m in selectableMonths" :key="String(m.value)" :value="m.value">
@@ -1668,6 +1850,7 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
                   <span class="text-[11px] font-medium text-slate-600">Jenis</span>
                   <select
                     v-model="item.jenis_rawat"
+                    :disabled="(item.nilai_dibayar ?? 0) > 0"
                     class="mt-0.5 w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
                   >
                     <option value="RI">RI</option>
@@ -1679,6 +1862,7 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
                   <span class="text-[11px] font-medium text-slate-600">No. BA</span>
                   <input
                     v-model="item.nomor_ba"
+                    :readonly="(item.nilai_dibayar ?? 0) > 0"
                     type="text"
                     placeholder="BA-2027-01"
                     class="mt-0.5 w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
@@ -1711,7 +1895,7 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
 
                 <div class="flex items-end justify-end sm:col-span-1">
                   <button
-                    v-if="draftForm.items.length > 1"
+                    v-if="draftForm.items.length > 1 && !(item.nilai_dibayar ?? 0)"
                     type="button"
                     class="rounded p-1.5 text-rose-600 hover:bg-rose-50"
                     title="Hapus baris"
@@ -1720,6 +1904,9 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
                     <X class="h-3.5 w-3.5" />
                   </button>
                 </div>
+                <p v-if="(item.nilai_dibayar ?? 0) > 0" class="text-[11px] text-slate-600 sm:col-span-12">
+                  Pembayaran tercatat {{ formatRupiah(item.nilai_dibayar) }} · jenis rawat dan nomor BA terkunci
+                </p>
               </div>
 
               <div class="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-slate-700">
@@ -1773,7 +1960,7 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
       aria-labelledby="keuangan-modal-title"
       class="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
     >
-      <div class="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white shadow-xl">
+      <div class="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200/80 bg-white shadow-xl">
         <div class="flex items-center justify-between border-b border-slate-200 px-5 py-4">
           <div>
             <h3 id="keuangan-modal-title" class="text-sm font-bold text-slate-900">
@@ -1781,7 +1968,7 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
               {{ formatPeriodLabel(keuanganTargetPeriod.tahun, keuanganTargetPeriod.bulan) }}
             </h3>
             <p class="text-xs text-slate-500">
-              Nilai Diajukan &amp; Disetujui BA bersifat baca-saja (domain Casemix). Isi realisasi bayar &amp; tanggal bayar.
+              Isi total kumulatif yang sudah diterima per rincian dan tanggal pembayaran terakhir.
             </p>
           </div>
           <button
@@ -1867,7 +2054,7 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
             <button
               type="submit"
               :disabled="keuanganSaving || keuanganLoadingDetail"
-              class="rounded-lg bg-sky-600 px-4 py-2 font-semibold text-white hover:bg-sky-700 disabled:opacity-60"
+              class="rounded-lg bg-clinical-600 px-4 py-2 font-semibold text-white shadow-sm transition-colors hover:bg-clinical-700 disabled:opacity-60"
             >
               {{ keuanganSaving ? 'Menyimpan...' : 'Simpan Pembayaran' }}
             </button>
@@ -1884,14 +2071,15 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
       aria-labelledby="reopen-modal-title"
       class="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
     >
-      <div class="w-full max-w-md rounded-2xl bg-white shadow-xl">
+      <div class="w-full max-w-md rounded-2xl border border-slate-200/80 bg-white shadow-xl">
         <div class="flex items-center justify-between border-b border-slate-200 px-5 py-4">
           <div>
             <h3 id="reopen-modal-title" class="text-sm font-bold text-slate-900">
-              Buka Kembali (Reopen) Rekonsiliasi
+              Buka Ulang Rekonsiliasi
             </h3>
             <p class="text-xs text-slate-500">
-              Periode {{ formatPeriodLabel(reopenTargetPeriod.tahun, reopenTargetPeriod.bulan) }} akan dikembalikan ke status <code class="font-mono">DRAFT</code>.
+              {{ formatPeriodLabel(reopenTargetPeriod.tahun, reopenTargetPeriod.bulan) }} kembali ke Draft.
+              Untuk pembayaran susulan, Keuangan memperbarui total yang diterima lalu melakukan verifikasi sebelum Casemix menyetujui kembali.
             </p>
           </div>
           <button
@@ -1914,7 +2102,7 @@ const selectableMonths = computed(() => MONTH_OPTIONS.filter((m) => m.value !== 
 
           <label class="block">
             <span class="font-semibold text-slate-700">
-              Alasan Reopen <span class="text-rose-600">* (minimal 15 karakter)</span>
+              Alasan Buka Ulang <span class="text-rose-600">* (minimal 15 karakter)</span>
             </span>
             <textarea
               v-model="reopenReason"

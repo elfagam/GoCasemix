@@ -284,15 +284,15 @@ flowchart LR
   - Wire route in `backend/internal/handler/router.go` with existing dashboard RBAC middleware and `Cache-Control: no-store`.
 
 #### 5.2 P1 — `/audit-sdm` (`frontend/src/views/AuditSdmView.vue`)
-- [ ] **Panel "Sinyal Risiko E-Klaim 5.10.x (D13)"**:
+- [x] **Panel "Sinyal Risiko E-Klaim 5.10.x (D13)"**:
   - Fetch `GET /api/v1/dashboard/eklaim-510x-summary` alongside `fetchAuditHrDashboard` using active `FilterBar` period/SMF.
   - Render severity summary strip (`CRITICAL` / `WARNING` / `INFO`) + compact breakdown of top clinical audit flags (`TB belum validasi SITB`, `Ungroupable 36xxxxx`, `Anomali Naik Kelas / Kelas 3`).
   - Render **Pareto Penyebab Ungroupable iDRG (`36xxxxx`)** (compact horizontal bar/table with kode, judul resmi, jumlah kasus, dan rekomendasi pembinaan) untuk membantu Kepala Penjaminan & Verifikator melakukan pembinaan koder (D14).
 
 #### 5.3 P2 — `/ringkasan` (`RingkasanEksekutifView.vue`) & `/biaya-rekonsiliasi` (`BiayaRekonsiliasiView.vue`)
-- [ ] **Watchlist Dini di `/ringkasan` (`RingkasanEksekutifView.vue`)**:
+- [x] **Watchlist Dini di `/ringkasan` (`RingkasanEksekutifView.vue`)**:
   - Tambahkan kartu/strip ringkas **Sinyal Dini E-Klaim 5.10.x** di area Watchlist (non-intrusif, hanya muncul atau menampilkan status aman bila `0`) yang menyoroti jumlah klaim **iDRG Ungroupable (`36xxxxx`)** & **TB (`A15`–`A19`) belum validasi SITB** dengan tombol tautan cepat ke `/koding-idrg`.
-- [ ] **Kontribusi Top-Up iDRG & KRIS di `/biaya-rekonsiliasi` (`BiayaRekonsiliasiView.vue`)**:
+- [x] **Kontribusi Top-Up iDRG & KRIS di `/biaya-rekonsiliasi` (`BiayaRekonsiliasiView.vue`)**:
   - Tambahkan strip/kartu analitik aditif **Kontribusi Top-Up iDRG & Bobot KRIS** di bawah/sebelah ringkasan D09 (`total_topup_tarif` dalam `formatRupiah`, jumlah SEP dengan top-up, rata-rata `cost_weight` & `kris_cost_weight`, serta rincian per SMF) tanpa mengubah struktur kartu/tabel D09/D10/D11 yang sudah ada.
 
 ---

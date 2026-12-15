@@ -1415,6 +1415,53 @@ export interface EKlaimAuditFlag {
   action_hint?: string
 }
 
+export interface EKlaim510xUngroupableParetoItem {
+  code: string
+  title: string
+  count: number
+  recommendation: string
+}
+
+export interface EKlaim510xAuditFlagCodeSummary {
+  code: string
+  severity: EKlaimAuditSeverity | string
+  category: string
+  count: number
+}
+
+export interface EKlaim510xAuditFlagSummary {
+  critical_count: number
+  warning_count: number
+  info_count: number
+  tb_unvalidated_count: number
+  by_code: EKlaim510xAuditFlagCodeSummary[]
+}
+
+export interface EKlaim510xTopupKRISBySMF {
+  smf_code: string
+  claims_with_topup: number
+  total_topup_tarif: number
+  avg_cost_weight?: number | null
+  avg_kris_cost_weight?: number | null
+}
+
+export interface EKlaim510xTopupKRISSummary {
+  claims_with_topup: number
+  total_topup_tarif: number
+  avg_cost_weight?: number | null
+  avg_kris_cost_weight?: number | null
+  avg_total_cost_weight?: number | null
+  by_smf: EKlaim510xTopupKRISBySMF[]
+}
+
+export interface EKlaim510xDashboardSummary {
+  total_synced_claims: number
+  ungroupable_total: number
+  ungroupable_pareto: EKlaim510xUngroupableParetoItem[]
+  audit_flag_summary: EKlaim510xAuditFlagSummary
+  topup_kris_summary: EKlaim510xTopupKRISSummary
+}
+
 export interface EKlaimGroupingSummary {
   code: string
   description?: string

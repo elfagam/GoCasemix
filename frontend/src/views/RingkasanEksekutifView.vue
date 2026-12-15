@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import type { EChartsCoreOption } from 'echarts'
 import {
   Activity,
@@ -18,12 +18,13 @@ import {
   Wallet,
 } from 'lucide-vue-next'
 import BaseChart from '@/components/BaseChart.vue'
+import EKlaimDispatchCheck from '@/components/EKlaimDispatchCheck.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import HistoricalImportPanel from '@/components/HistoricalImportPanel.vue'
 import KpiCard from '@/components/KpiCard.vue'
 import NarrativeCard from '@/components/NarrativeCard.vue'
 import SepPipelineCard from '@/components/SepPipelineCard.vue'
-import { ApiError, downloadCsvExport, fetchDashboardSummary, fetchWatchlist } from '@/lib/api'
+import { ApiError, downloadCsvExport, fetchDashboardSummary, fetchEKlaim510xSummary, fetchWatchlist } from '@/lib/api'
 import {
   formatDecimal,
   formatInteger,
@@ -37,6 +38,7 @@ import { useAuthStore } from '@/stores/auth'
 import type {
   D01SummaryData,
   D02MonthlyPoint,
+  EKlaim510xDashboardSummary,
   KpiTargetStatus,
   MetricTargetStatus,
   NarrativePayload,
@@ -71,6 +73,7 @@ const reportTime = computed(() =>
 )
 const watchlist = ref<WatchlistData | null>(null)
 const watchlistUnavailable = ref(false)
+const eklaim510x = ref<EKlaim510xDashboardSummary | null>(null)
 const exportingWatchlist = ref(false)
 const watchlistExportError = ref<string | null>(null)
 const refreshFeedback = ref<{ state: 'pending' | 'success' | 'partial'; text: string } | null>(null)
@@ -110,9 +113,10 @@ async function loadData(manual = false): Promise<void> {
   errorMessage.value = null
   refreshFeedback.value = manual ? { state: 'pending', text: 'Sedang memuat ulang data…' } : null
   try {
-    const [summaryRes, watchlistRes] = await Promise.allSettled([
+    const [summaryRes, watchlistRes, summary510xRes] = await Promise.allSettled([
       fetchDashboardSummary(filters),
       fetchWatchlist(filters),
+      fetchEKlaim510xSummary(filters),
     ])
     if (load !== latestLoad) return
 
@@ -143,6 +147,7 @@ async function loadData(manual = false): Promise<void> {
 
     watchlistUnavailable.value = watchlistRes.status === 'rejected'
     watchlist.value = watchlistRes.status === 'fulfilled' ? watchlistRes.value : null
+    eklaim510x.value = summary510xRes.status === 'fulfilled' ? summary510xRes.value : null
 
     if (manual) {
       if (summaryRes.status === 'rejected') {
@@ -206,6 +211,12 @@ function navigateToWatchlistTab(rawTab: string | undefined): void {
   const tab = resolveActionTab(rawTab)
   if (!tab || !authStore.canAccessRoute(tab)) return
   void router.push({ name: tab })
+}
+
+function openPendingPipeline(): void {
+  if (!canNavigateToTab('pending-umur')) return
+  const query = d01.value?.pending_without_register ? { buka: 'register-pending' } : {}
+  void router.push({ name: 'pending-umur', query })
 }
 
 function scrollToWatchlist(): void {
@@ -309,13 +320,31 @@ const approvalStatus = computed<KpiTargetStatus>(() => {
 const submissionCoverage = computed(() => {
   const data = d01.value
   if (!data) return null
-  if (data.total_sep_terkirim === 0) return 'Belum ada SEP terkirim'
-  return `${formatInteger(data.submitted_amount_count)} / ${formatInteger(data.total_sep_terkirim)} SEP terkirim tercatat nominal`
+  if (data.total_sep_terkirim === 0) return 'Belum ada bukti kirim BPJS'
+  return `${formatInteger(data.submitted_amount_count)} dari ${formatInteger(data.total_sep_terkirim)} SEP dengan bukti kirim BPJS memiliki nominal`
 })
 
+const submissionIsPartial = computed(() => Boolean(
+  d01.value && d01.value.submitted_amount_count > 0 && d01.value.submitted_amount_count < d01.value.total_sep_terkirim,
+))
+
+const approvalNoDataLabel = computed(() =>
+  d01.value?.total_sep_terkirim ? 'Hasil verifikasi belum tersedia' : 'Belum ada bukti kirim BPJS',
+)
+
 const approvalRatioLabel = computed(() => {
+  const data = d01.value
+  if (!data || !data.final_verification_count) return undefined
   const ratio = d01.value?.rasio_persetujuan_pct
-  return ratio == null ? 'Rasio persetujuan —' : `Rasio ${formatPercent(ratio)} · target ≥ 92%`
+  if (ratio != null) return `Rasio ${formatPercent(ratio)} · target ≥ 92%`
+  if (data.final_verification_count < data.total_sep_terkirim) return 'Hasil verifikasi parsial'
+  return 'Rasio menunggu nominal pengajuan lengkap'
+})
+
+const approvalCoverage = computed(() => {
+  const data = d01.value
+  if (!data?.total_sep_terkirim) return null
+  return `Hasil akhir tersedia untuk ${formatInteger(data.final_verification_count)} dari ${formatInteger(data.total_sep_terkirim)} SEP dengan bukti kirim BPJS`
 })
 
 const everPendingTarget = computed(() => d01.value?.target_pending_pct || 5)
@@ -351,15 +380,15 @@ const codingAccuracyTone = computed<'positive' | 'negative' | 'neutral'>(() => {
 const resumeNoData = computed(() => Boolean(!loading.value && d01.value && d01.value.resume_eligible === 0))
 
 const resumeNoDataLabel = computed(() =>
-  d01.value && d01.value.inpatient_count === 0 ? 'Belum ada episode RI' : 'Belum ada sampel',
+  d01.value && d01.value.inpatient_count === 0 ? 'Belum ada episode RI' : 'Belum dapat diukur',
 )
 
 const resumeCoverage = computed(() => {
   const data = d01.value
   if (!data) return null
   if (!data.inpatient_count) return 'Tidak ada episode rawat inap pada periode ini'
-  if (!data.resume_eligible) return `${formatInteger(data.inpatient_count)} episode RI belum dinilai`
-  return `${formatInteger(data.resume_on_time)} tepat waktu dari ${formatInteger(data.resume_eligible)} dinilai · ${formatInteger(data.inpatient_count)} RI`
+  if (!data.resume_eligible) return `Waktu resume belum terukur untuk ${formatInteger(data.inpatient_count)} episode RI`
+  return `${formatInteger(data.resume_on_time)} tepat waktu · ${formatInteger(data.resume_eligible)} dari ${formatInteger(data.inpatient_count)} RI terukur`
 })
 
 const resumeTone = computed<'positive' | 'negative' | 'neutral'>(() => {
@@ -422,6 +451,15 @@ const d02ChartOption = computed<EChartsCoreOption | null>(() => {
       barMaxWidth: 28,
       itemStyle: { color: '#f59e0b' },
       data: d02Points.value.map((p) => p.pending_count + p.dispute_count + p.tidak_layak_count),
+    },
+    {
+      name: 'Kirim Belum Terkonfirmasi',
+      type: 'bar',
+      stack: 'sep',
+      yAxisIndex: 0,
+      barMaxWidth: 28,
+      itemStyle: { color: '#fdba74' },
+      data: d02Points.value.map((p) => p.unconfirmed_submission_count),
     },
     {
       name: 'Belum Kirim',
@@ -518,7 +556,7 @@ const d02ChartOption = computed<EChartsCoreOption | null>(() => {
             )
           }
           lines.push(
-            `<div style="margin-top:3px;font-size:11px;color:#64748b">Nominal tercatat: ${formatInteger(point.submitted_amount_count)} / ${formatInteger(point.submitted_sep)} SEP terkirim</div>`,
+            `<div style="margin-top:3px;font-size:11px;color:#64748b">Nominal tercatat: ${formatInteger(point.submitted_amount_count)} / ${formatInteger(point.submitted_sep)} SEP dengan bukti kirim BPJS</div>`,
           )
           lines.push(
             `<div style="margin-top:4px;padding-top:4px;border-top:1px solid #e2e8f0;font-size:11px;color:#475569">Total Volume: <strong>${formatInteger(point.total_sep)} SEP</strong></div>`,
@@ -737,7 +775,9 @@ const quickDrilldownCards = computed<QuickDrilldownCard[]>(() => {
         label="Nilai Diajukan"
         :value="d01 && d01.submitted_amount_count > 0 ? d01.total_tarif_diajukan : null"
         format="rupiah-compact"
-        :sub-value="d01 && d01.submitted_amount_count > 0 ? formatRupiah(d01.total_tarif_diajukan) : null"
+        :sub-value="d01 && d01.submitted_amount_count > 0 ? (submissionIsPartial ? 'Subtotal ' : '') + formatRupiah(d01.total_tarif_diajukan) : null"
+        :no-data="Boolean(d01 && !d01.submitted_amount_count)"
+        no-data-label="Nominal pengajuan belum tersedia"
         :delta-text="submissionCoverage"
         :loading="loading"
       />
@@ -745,27 +785,49 @@ const quickDrilldownCards = computed<QuickDrilldownCard[]>(() => {
       <KpiCard
         code="D01"
         label="Disetujui BPJS"
-        :value="d01?.total_nilai_disetujui ?? null"
+        :value="d01?.final_verification_count ? d01.total_nilai_disetujui : null"
         format="rupiah-compact"
-        :sub-value="d01 ? formatRupiah(d01.total_nilai_disetujui) : null"
+        :sub-value="d01?.final_verification_count ? formatRupiah(d01.total_nilai_disetujui) : null"
+        :no-data="Boolean(d01 && !d01.final_verification_count)"
+        :no-data-label="approvalNoDataLabel"
         :target-label="approvalRatioLabel"
         :status="approvalStatus"
-        :delta-text="d01 ? `${formatInteger(d01.total_sep_layak)} SEP layak` : null"
+        :delta-text="approvalCoverage"
         :loading="loading"
       />
 
       <SepPipelineCard
         :total-sep="d01?.total_sep ?? 0"
-        :total-sep-terkirim="d01?.total_sep_terkirim ?? 0"
+        :confirmed-submissions="d01?.total_sep_terkirim ?? 0"
+        :sent-status-count="d01?.total_sep_status_terkirim ?? 0"
+        :unconfirmed-submissions="d01?.total_sep_kirim_belum_terkonfirmasi ?? 0"
+        :unknown-send-date-source-count="d01?.unknown_send_date_source_count ?? 0"
         :total-sep-layak="d01?.total_sep_layak ?? 0"
         :total-sep-pending="d01?.total_sep_pending ?? 0"
+        :total-sep-dispute="d01?.total_sep_dispute ?? 0"
+        :total-sep-tidak-layak="d01?.total_sep_tidak_layak ?? 0"
         :total-sep-belum-kirim="d01?.total_sep_belum_kirim ?? 0"
         :pending-nominal="d01?.pending_nominal ?? 0"
         :pending-nominal-count="d01?.pending_nominal_count ?? 0"
+        :pending-without-register="d01?.pending_without_register ?? 0"
         :can-open-pending="canNavigateToTab('pending-umur')"
         :loading="loading"
-        @open-pending="navigateToWatchlistTab('pending-umur')"
-      />
+        @open-pending="openPendingPipeline"
+      >
+        <template #dispatch-check>
+          <EKlaimDispatchCheck
+            :year="appStore.filters.tahun"
+            :month="appStore.filters.bulan"
+            :care-type="appStore.filters.jenis_rawat"
+            :smf="appStore.filters.smf_code"
+            :candidate-count="d01?.total_sep_kirim_belum_terkonfirmasi ?? 0"
+            :can-start="authStore.role === 'ADMIN_IT'"
+            :summary-loading="loading"
+            :refresh-key="generatedAt"
+            @completed="loadData()"
+          />
+        </template>
+      </SepPipelineCard>
 
       <!-- Row B: Mutu & Kepatuhan Klinis (Clickable drill-down) -->
       <KpiCard
@@ -779,7 +841,7 @@ const quickDrilldownCards = computed<QuickDrilldownCard[]>(() => {
         :progress-tone="everPendingTone"
         :delta-text="
           d01
-            ? `${formatInteger(d01.ever_pending_sep)} / ${formatInteger(d01.total_sep_terkirim)} SEP terkirim`
+            ? `${formatInteger(d01.ever_pending_sep)} / ${formatInteger(d01.total_sep_terkirim)} SEP dengan bukti kirim BPJS`
             : null
         "
         :clickable="canNavigateToTab('pending-umur')"
@@ -1061,6 +1123,65 @@ const quickDrilldownCards = computed<QuickDrilldownCard[]>(() => {
           >
             <CheckCircle2 class="h-5 w-5 text-emerald-600" aria-hidden="true" />
             <p class="mt-1.5 font-semibold">Tidak ada item Watchlist kritis atau peringatan aktif.</p>
+          </div>
+
+          <!-- Sinyal Dini E-Klaim 5.10.x (Additive Watchlist Strip) -->
+          <div class="mt-4 border-t border-slate-200 pt-3.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5">
+                <ShieldAlert class="h-3.5 w-3.5 text-clinical-700" aria-hidden="true" />
+                <h3 class="text-xs font-bold text-slate-900">Sinyal Dini E-Klaim 5.10.x</h3>
+              </div>
+              <RouterLink
+                v-if="canNavigateToTab('koding-idrg')"
+                to="/koding-idrg"
+                class="no-print inline-flex items-center gap-1 text-[11px] font-semibold text-clinical-700 hover:text-clinical-900 hover:underline"
+              >
+                <span>Koding &amp; iDRG</span>
+                <ArrowRight class="h-3 w-3" aria-hidden="true" />
+              </RouterLink>
+            </div>
+
+            <p
+              v-if="!eklaim510x || eklaim510x.total_synced_claims === 0"
+              class="mt-1.5 text-[11px] text-slate-500"
+            >
+              Belum ada data sinkronisasi E-Klaim 5.10.x pada filter ini.
+            </p>
+            <div v-else class="mt-2 grid grid-cols-2 gap-2 text-[11px]">
+              <div
+                class="rounded-lg border px-2.5 py-2"
+                :class="
+                  eklaim510x.ungroupable_total > 0
+                    ? 'border-rose-200 bg-rose-50/80 text-rose-950'
+                    : 'border-emerald-200 bg-emerald-50/60 text-emerald-900'
+                "
+              >
+                <span class="block text-[10px] font-semibold uppercase tracking-wide opacity-80">
+                  iDRG Ungroupable
+                </span>
+                <strong class="mt-0.5 block text-sm font-bold tabular-nums">
+                  {{ formatInteger(eklaim510x.ungroupable_total) }}
+                  <span class="text-[10px] font-medium">kasus</span>
+                </strong>
+              </div>
+              <div
+                class="rounded-lg border px-2.5 py-2"
+                :class="
+                  eklaim510x.audit_flag_summary.tb_unvalidated_count > 0
+                    ? 'border-amber-200 bg-amber-50/80 text-amber-950'
+                    : 'border-emerald-200 bg-emerald-50/60 text-emerald-900'
+                "
+              >
+                <span class="block text-[10px] font-semibold uppercase tracking-wide opacity-80">
+                  TB Belum SITB
+                </span>
+                <strong class="mt-0.5 block text-sm font-bold tabular-nums">
+                  {{ formatInteger(eklaim510x.audit_flag_summary.tb_unvalidated_count) }}
+                  <span class="text-[10px] font-medium">kasus</span>
+                </strong>
+              </div>
+            </div>
           </div>
         </div>
       </div>

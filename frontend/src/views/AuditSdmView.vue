@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import type { EChartsCoreOption } from 'echarts'
 import {
   AlertCircle,
+  ArrowRight,
   CheckCircle2,
   ClipboardList,
   Edit3,
@@ -21,6 +23,7 @@ import {
   createAuditFinding,
   createCoderWorkload,
   fetchAuditHrDashboard,
+  fetchEKlaim510xSummary,
   listAuditFindings,
   updateAuditFinding,
 } from '@/lib/api'
@@ -40,6 +43,7 @@ import type {
   CoderJenjang,
   D13Result,
   D14Result,
+  EKlaim510xDashboardSummary,
   KpiTargetStatus,
   NarrativePayload,
 } from '@/types/casemix'
@@ -57,6 +61,34 @@ const d14 = ref<D14Result | null>(null)
 const apiNarrative = ref<NarrativePayload | null>(null)
 const findings = ref<AuditFinding[]>([])
 const findingStatusFilter = ref<'ALL' | AuditFindingStatus>('ALL')
+const eklaim510x = ref<EKlaim510xDashboardSummary | null>(null)
+const eklaim510xLoading = ref(false)
+
+const AUDIT_FLAG_LABELS: Record<string, string> = {
+  AUDIT_TB_SITB: 'TB belum validasi SITB',
+  AUDIT_IDRG_UNGROUPABLE: 'iDRG Ungroupable (36xxxxx)',
+  AUDIT_UPGRADE_CLASS: 'Anomali Naik Kelas / Kelas 3',
+  AUDIT_HD_DIALIZER_DARAH: 'HD Dializer / Kantong Darah',
+  AUDIT_STROKE_ALTEPLASE: 'Stroke Alteplase (G-4-14)',
+  AUDIT_NEONATE_APGAR: 'Neonatus APGAR belum lengkap',
+  AUDIT_PERSALINAN_SHK: 'Persalinan / SHK belum lengkap',
+}
+
+function formatAuditFlagCodeLabel(code: string): string {
+  return AUDIT_FLAG_LABELS[code] ?? code
+}
+
+function auditFlagBadgeClass(severity: string): string {
+  const upper = severity.toUpperCase()
+  if (upper === 'CRITICAL') return 'border-rose-200 bg-rose-50 text-rose-900'
+  if (upper === 'WARNING') return 'border-amber-200 bg-amber-50 text-amber-950'
+  return 'border-slate-200 bg-slate-50 text-slate-800'
+}
+
+const maxUngroupableCount = computed<number>(() => {
+  const rows = eklaim510x.value?.ungroupable_pareto ?? []
+  return rows.reduce((max, row) => (row.count > max ? row.count : max), 1)
+})
 
 const isKoderOnly = computed(() => authStore.role === 'KODER')
 const canWrite = computed(() => authStore.canManageAuditSdm())
@@ -166,10 +198,11 @@ function findingStatusClass(status: AuditFindingStatus): string {
 async function loadData(): Promise<void> {
   loading.value = true
   findingsLoading.value = !isKoderOnly.value
+  eklaim510xLoading.value = !isKoderOnly.value
   errorMessage.value = null
 
   try {
-    const [dashRes, findingsRes] = await Promise.allSettled([
+    const [dashRes, findingsRes, summary510xRes] = await Promise.allSettled([
       fetchAuditHrDashboard(appStore.filters),
       !isKoderOnly.value
         ? listAuditFindings({
@@ -177,6 +210,9 @@ async function loadData(): Promise<void> {
             bulan: appStore.filters.bulan ?? undefined,
           })
         : Promise.resolve([] as AuditFinding[]),
+      !isKoderOnly.value
+        ? fetchEKlaim510xSummary(appStore.filters)
+        : Promise.resolve(null as EKlaim510xDashboardSummary | null),
     ])
 
     if (dashRes.status === 'fulfilled') {
@@ -196,14 +232,22 @@ async function loadData(): Promise<void> {
     } else {
       findings.value = []
     }
+
+    eklaim510x.value = summary510xRes.status === 'fulfilled' ? summary510xRes.value : null
   } finally {
     loading.value = false
     findingsLoading.value = false
+    eklaim510xLoading.value = false
   }
 }
 
 watch(
-  () => [appStore.filters.tahun, appStore.filters.bulan],
+  () => [
+    appStore.filters.tahun,
+    appStore.filters.bulan,
+    appStore.filters.jenis_rawat,
+    appStore.filters.smf_code,
+  ],
   () => {
     void loadData()
   },
@@ -766,6 +810,140 @@ async function submitWorkloadForm(): Promise<void> {
           :delta-tone="(d13?.total_nilai_dampak_terbuka ?? 0) > 0 ? 'negative' : 'positive'"
           :loading="loading"
         />
+      </div>
+
+      <!-- Panel Sinyal Risiko E-Klaim 5.10.x (D13) & Pareto Ungroupable (D14) -->
+      <div class="card-surface print-avoid-break space-y-4 p-5">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-sm font-bold text-slate-900">
+                Sinyal Risiko E-Klaim 5.10.x (D13) &amp; Pareto Ungroupable iDRG
+              </h3>
+              <span class="badge-pill bg-clinical-50 text-clinical-700 ring-1 ring-clinical-200">
+                {{ formatInteger(eklaim510x?.total_synced_claims ?? 0) }} SEP Tersinkron
+              </span>
+            </div>
+            <p class="mt-0.5 text-xs text-slate-500">
+              Agregasi Zero-PII sinyal audit klinis 5.10.x (TB SITB, naik kelas, klinis) dan Pareto penyebab ungroupable
+              <code class="font-mono">36xxxxx</code> untuk pembinaan koder (D14).
+            </p>
+          </div>
+          <RouterLink
+            v-if="authStore.canAccessRoute('koding-idrg')"
+            to="/koding-idrg"
+            class="no-print inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-clinical-700 hover:border-clinical-300 hover:bg-clinical-50"
+          >
+            <span>Buka Koding &amp; iDRG</span>
+            <ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
+          </RouterLink>
+        </div>
+
+        <div v-if="eklaim510xLoading && !eklaim510x" class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div v-for="n in 4" :key="n" class="h-16 animate-pulse rounded-lg bg-slate-100" />
+        </div>
+
+        <div
+          v-else-if="!eklaim510x || eklaim510x.total_synced_claims === 0"
+          class="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-4 py-4 text-xs text-slate-600"
+        >
+          Belum ada SEP tersinkron E-Klaim 5.10.x pada periode dan filter ini. Sinyal audit klinis dan Pareto
+          <code class="font-mono">36xxxxx</code> akan muncul otomatis setelah sinkronisasi E-Klaim berjalan.
+        </div>
+
+        <template v-else>
+          <!-- Severity & Risk Summary Strip -->
+          <dl class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div class="rounded-lg border border-rose-200 bg-rose-50/80 px-3.5 py-2.5">
+              <dt class="text-[11px] font-semibold uppercase tracking-wide text-rose-800">Kritis (CRITICAL)</dt>
+              <dd class="mt-1 text-lg font-bold tabular-nums text-rose-950">
+                {{ formatInteger(eklaim510x.audit_flag_summary.critical_count) }}
+              </dd>
+            </div>
+            <div class="rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2.5">
+              <dt class="text-[11px] font-semibold uppercase tracking-wide text-amber-900">Peringatan (WARNING)</dt>
+              <dd class="mt-1 text-lg font-bold tabular-nums text-amber-950">
+                {{ formatInteger(eklaim510x.audit_flag_summary.warning_count) }}
+              </dd>
+            </div>
+            <div class="rounded-lg border border-amber-200 bg-white px-3.5 py-2.5">
+              <dt class="text-[11px] font-semibold text-slate-700">TB Belum Validasi SITB</dt>
+              <dd class="mt-1 text-lg font-bold tabular-nums" :class="eklaim510x.audit_flag_summary.tb_unvalidated_count > 0 ? 'text-amber-800' : 'text-emerald-700'">
+                {{ formatInteger(eklaim510x.audit_flag_summary.tb_unvalidated_count) }}
+              </dd>
+            </div>
+            <div class="rounded-lg border border-rose-200 bg-white px-3.5 py-2.5">
+              <dt class="text-[11px] font-semibold text-slate-700">iDRG Ungroupable (36xxxxx)</dt>
+              <dd class="mt-1 text-lg font-bold tabular-nums" :class="eklaim510x.ungroupable_total > 0 ? 'text-rose-700' : 'text-emerald-700'">
+                {{ formatInteger(eklaim510x.ungroupable_total) }}
+              </dd>
+            </div>
+          </dl>
+
+          <!-- Top Clinical Audit Flag Breakdown -->
+          <div v-if="eklaim510x.audit_flag_summary.by_code.length > 0" class="space-y-1.5">
+            <p class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              Rincian Sinyal Audit Klinis Aktif
+              <span v-if="eklaim510x.audit_flag_summary.info_count > 0" class="font-normal normal-case text-slate-500">
+                (termasuk {{ formatInteger(eklaim510x.audit_flag_summary.info_count) }} INFO)
+              </span>
+            </p>
+            <div class="flex flex-wrap gap-2">
+              <span
+                v-for="flag in eklaim510x.audit_flag_summary.by_code"
+                :key="flag.code"
+                class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium"
+                :class="auditFlagBadgeClass(flag.severity)"
+              >
+                <span>{{ formatAuditFlagCodeLabel(flag.code) }}</span>
+                <strong class="tabular-nums">{{ formatInteger(flag.count) }}</strong>
+              </span>
+            </div>
+          </div>
+
+          <!-- Pareto Penyebab Ungroupable iDRG (36xxxxx) -->
+          <div class="space-y-2">
+            <h4 class="text-xs font-bold text-slate-800">
+              Pareto Penyebab Ungroupable iDRG (<code class="font-mono">36xxxxx</code>) — Fokus Pembinaan Koder
+            </h4>
+            <div
+              v-if="eklaim510x.ungroupable_pareto.length === 0"
+              class="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5 text-xs font-medium text-emerald-900"
+            >
+              Tidak ditemukan kasus iDRG Ungroupable (36xxxxx) pada periode ini.
+            </div>
+            <div v-else class="overflow-x-auto rounded-lg border border-slate-200">
+              <table class="min-w-full divide-y divide-slate-200 text-xs">
+                <thead class="bg-slate-50 text-left font-semibold uppercase tracking-wide text-slate-600">
+                  <tr>
+                    <th scope="col" class="px-3 py-2.5">Kode</th>
+                    <th scope="col" class="px-3 py-2.5">Judul Resmi E-Klaim 5.10.x</th>
+                    <th scope="col" class="px-3 py-2.5 text-right">Kasus</th>
+                    <th scope="col" class="px-3 py-2.5">Rekomendasi Pembinaan</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 bg-white text-slate-700">
+                  <tr v-for="row in eklaim510x.ungroupable_pareto" :key="row.code" class="hover:bg-slate-50/70">
+                    <td class="px-3 py-2 font-mono font-bold text-rose-800">{{ row.code }}</td>
+                    <td class="px-3 py-2 font-semibold text-slate-900">{{ row.title }}</td>
+                    <td class="px-3 py-2 text-right">
+                      <div class="inline-flex flex-col items-end gap-1">
+                        <span class="font-bold tabular-nums text-slate-900">{{ formatInteger(row.count) }}</span>
+                        <div class="h-1.5 w-16 overflow-hidden rounded-full bg-rose-100">
+                          <div
+                            class="h-full rounded-full bg-rose-600"
+                            :style="{ width: `${Math.max(12, Math.round((row.count / maxUngroupableCount) * 100))}%` }"
+                          />
+                        </div>
+                      </div>
+                    </td>
+                    <td class="px-3 py-2 text-slate-700">{{ row.recommendation }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </template>
       </div>
 
       <!-- D13 Chart per Sumber -->

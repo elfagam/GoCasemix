@@ -74,6 +74,7 @@ import type {
   DPJPQuery,
   DpjpQueriesBundle,
   DpjpQueryEvidence,
+  EKlaim510xDashboardSummary,
   HealthResponse,
   IDRGClaimSyncResult,
   IDRGParallelCase,
@@ -1250,6 +1251,40 @@ export async function fetchAuditHrDashboard(filters: DashboardFilter): Promise<A
     },
     narrative: data.narrative ?? null,
     meta,
+  }
+}
+
+export async function fetchEKlaim510xSummary(
+  filters: DashboardFilter,
+  signal?: AbortSignal,
+): Promise<EKlaim510xDashboardSummary> {
+  const res = await apiGet<
+    EKlaim510xDashboardSummary | ApiSuccessEnvelope<EKlaim510xDashboardSummary>
+  >('/dashboard/eklaim-510x-summary', buildFilterQuery(filters), { signal })
+  const { data } = unwrapEnvelope(res)
+  return {
+    total_synced_claims: data?.total_synced_claims ?? 0,
+    ungroupable_total: data?.ungroupable_total ?? 0,
+    ungroupable_pareto: Array.isArray(data?.ungroupable_pareto) ? data.ungroupable_pareto : [],
+    audit_flag_summary: {
+      critical_count: data?.audit_flag_summary?.critical_count ?? 0,
+      warning_count: data?.audit_flag_summary?.warning_count ?? 0,
+      info_count: data?.audit_flag_summary?.info_count ?? 0,
+      tb_unvalidated_count: data?.audit_flag_summary?.tb_unvalidated_count ?? 0,
+      by_code: Array.isArray(data?.audit_flag_summary?.by_code)
+        ? data.audit_flag_summary.by_code
+        : [],
+    },
+    topup_kris_summary: {
+      claims_with_topup: data?.topup_kris_summary?.claims_with_topup ?? 0,
+      total_topup_tarif: data?.topup_kris_summary?.total_topup_tarif ?? 0,
+      avg_cost_weight: data?.topup_kris_summary?.avg_cost_weight ?? null,
+      avg_kris_cost_weight: data?.topup_kris_summary?.avg_kris_cost_weight ?? null,
+      avg_total_cost_weight: data?.topup_kris_summary?.avg_total_cost_weight ?? null,
+      by_smf: Array.isArray(data?.topup_kris_summary?.by_smf)
+        ? data.topup_kris_summary.by_smf
+        : [],
+    },
   }
 }
 
