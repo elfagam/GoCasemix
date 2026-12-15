@@ -32,12 +32,35 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.EnableIDRG {
 		t.Errorf("EnableIDRG = true, want false by default")
 	}
+	if cfg.EKlaimDebugMode {
+		t.Errorf("EKlaimDebugMode = true, want false by default")
+	}
 	if cfg.SIMRSAdapterMode != "mock" || cfg.EKlaimAdapterMode != "mock" || cfg.VKlaimAdapterMode != "mock" {
 		t.Errorf("expected all adapters to default to mock, got simrs=%s eklaim=%s vklaim=%s",
 			cfg.SIMRSAdapterMode, cfg.EKlaimAdapterMode, cfg.VKlaimAdapterMode)
 	}
 	if cfg.JWTAccessTTL != 15*time.Minute {
 		t.Errorf("JWTAccessTTL = %v, want 15m", cfg.JWTAccessTTL)
+	}
+}
+
+func TestLoadEKlaimIntranetModes(t *testing.T) {
+	disabled, err := LoadFromLookup(mapLookup(map[string]string{"EKLAIM_ADAPTER_MODE": "disabled"}))
+	if err != nil || disabled.EKlaimAdapterMode != "disabled" {
+		t.Fatalf("disabled mode should load without credentials: %v", err)
+	}
+
+	key := strings.Repeat("ab", 32)
+	live, err := LoadFromLookup(mapLookup(map[string]string{
+		"EKLAIM_ADAPTER_MODE": "live",
+		"INACBG_BASE_URL":     "http://eklaim.internal/E-Klaim/ws.php",
+		"INACBG_KEY":          key,
+	}))
+	if err != nil {
+		t.Fatalf("live mode should accept intranet aliases: %v", err)
+	}
+	if live.EKlaimBaseURL != "http://eklaim.internal/E-Klaim/ws.php" || live.EKlaimSecretKey != key {
+		t.Fatal("intranet URL or key was not loaded")
 	}
 }
 
@@ -245,5 +268,42 @@ func TestLoadSIMRSMySQLDSNAssembly(t *testing.T) {
 	}
 	if cfg2.SIMRSMySQLRODSN != explicit {
 		t.Errorf("SIMRSMySQLRODSN = %q, want %q", cfg2.SIMRSMySQLRODSN, explicit)
+	}
+}
+
+func TestLoadEKlaimDebugModeGuard(t *testing.T) {
+	// Blocked in APP_ENV=production
+	_, err := LoadFromLookup(mapLookup(map[string]string{
+		"APP_ENV":           "production",
+		"DATABASE_URL":      "postgres://u:p@db:5432/casemix_hub?sslmode=require",
+		"JWT_SECRET":        "super-strong-random-production-secret-key-2027-rsas",
+		"COOKIE_SECURE":     "true",
+		"EKLAIM_DEBUG_MODE": "true",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "EKLAIM_DEBUG_MODE") {
+		t.Fatalf("expected EKLAIM_DEBUG_MODE error in production, got: %v", err)
+	}
+
+	// Blocked in APP_ENV=prod
+	_, err = LoadFromLookup(mapLookup(map[string]string{
+		"APP_ENV":           "prod",
+		"EKLAIM_DEBUG_MODE": "true",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "EKLAIM_DEBUG_MODE") {
+		t.Fatalf("expected EKLAIM_DEBUG_MODE error in prod, got: %v", err)
+	}
+
+	// Allowed in development
+	devCfg, err := LoadFromLookup(mapLookup(map[string]string{
+		"APP_ENV":             "development",
+		"EKLAIM_ADAPTER_MODE": "live",
+		"EKLAIM_BASE_URL":     "http://localhost:8088/E-Klaim/ws.php",
+		"EKLAIM_DEBUG_MODE":   "true",
+	}))
+	if err != nil {
+		t.Fatalf("expected EKLAIM_DEBUG_MODE=true to be allowed in development, got: %v", err)
+	}
+	if !devCfg.EKlaimDebugMode {
+		t.Errorf("expected EKlaimDebugMode=true")
 	}
 }

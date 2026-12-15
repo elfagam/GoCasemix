@@ -225,11 +225,20 @@ func (e *Engine) RunWorkerA(ctx context.Context) (SyncResult, error) {
 	})
 }
 
-// RunWorkerB pulls INA-CBG (and optional iDRG when EnableIDRG=true) for claims where
-// eklaim_synced_at IS NULL OR simrs_updated_at > eklaim_synced_at.
+// RunWorkerB refreshes grouping and rechecks claims awaiting evidence of BPJS dispatch.
 func (e *Engine) RunWorkerB(ctx context.Context) (SyncResult, error) {
 	if e.eklaim == nil {
 		return SyncResult{WorkerName: WorkerBEKlaim, Status: "DISABLED"}, ErrWorkerDisabled
+	}
+	if locker, ok := e.store.(EKlaimSyncLocker); ok {
+		unlock, locked, err := locker.TryLockEKlaimSync(ctx)
+		if err != nil {
+			return SyncResult{WorkerName: WorkerBEKlaim, Status: "FAILED"}, err
+		}
+		if !locked {
+			return SyncResult{WorkerName: WorkerBEKlaim, Status: "DEFERRED"}, nil
+		}
+		defer unlock()
 	}
 	return e.executeTracked(ctx, WorkerBEKlaim, func(runCtx context.Context, cp *Checkpoint) (fetched, upserted, failed int, err error) {
 		seps, err := e.store.ListPendingEKlaimSEPs(runCtx, e.opts.EKlaimBatchSize)
@@ -244,22 +253,28 @@ func (e *Engine) RunWorkerB(ctx context.Context) (SyncResult, error) {
 				grouping, callErr = e.eklaim.GetClaimData(runCtx, noSEP)
 				return callErr
 			})
-			if err != nil {
+			if err != nil && !errors.Is(err, eklaim.ErrClaimNotFound) {
 				if errors.Is(err, crypto.ErrCryptoAuth) {
 					// Fail-fast on invalid E-Klaim key/HMAC signature
 					return fetched, upserted, failed + 1, err
 				}
-				if errors.Is(err, eklaim.ErrClaimNotFound) {
-					// Stamp eklaim_synced_at non-destructively so missing SEPs do not head-of-line block the queue.
-					if stampErr := e.store.UpdateClaimFromEKlaim(runCtx, eklaim.EKlaimGroupingResult{NoSEP: noSEP}, false); stampErr != nil {
-						failed++
-					}
-					continue
+				var wsErr *eklaim.EKlaimWSError
+				if errors.As(err, &wsErr) && errors.Is(err, eklaim.ErrNonRetryableWS) {
+					e.opts.Logger.Warn("eklaim non-retryable ws error",
+						"no_sep", noSEP,
+						"meta_code", wsErr.MetaCode,
+						"error_no", wsErr.ErrorNo,
+						"category", string(wsErr.Category),
+					)
 				}
 				failed++
 				continue
 			}
-			if grouping == nil {
+			if grouping == nil || errors.Is(err, eklaim.ErrClaimNotFound) {
+				// Defer missing claims until the next eligible recheck.
+				if stampErr := e.store.UpdateClaimFromEKlaim(runCtx, eklaim.EKlaimGroupingResult{NoSEP: noSEP}, false); stampErr != nil {
+					failed++
+				}
 				continue
 			}
 			if !e.opts.EnableIDRG {
@@ -407,8 +422,9 @@ func (e *Engine) withRetry(ctx context.Context, op func() error) error {
 		if lastErr == nil {
 			return nil
 		}
-		// Never retry cryptographic auth/key errors or missing E-Klaim claims (E2004)
-		if errors.Is(lastErr, crypto.ErrCryptoAuth) || errors.Is(lastErr, eklaim.ErrClaimNotFound) {
+		// Never retry cryptographic auth/key errors, missing E-Klaim claims (E2004),
+		// or deterministic non-retryable E-Klaim WS errors (E2001-E2066 except E2029, E2101).
+		if errors.Is(lastErr, crypto.ErrCryptoAuth) || errors.Is(lastErr, eklaim.ErrClaimNotFound) || errors.Is(lastErr, eklaim.ErrNonRetryableWS) {
 			return lastErr
 		}
 		if attempt == e.opts.MaxRetries-1 {

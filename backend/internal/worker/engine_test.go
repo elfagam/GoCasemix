@@ -439,3 +439,109 @@ func TestEngine_WorkerAClampsFutureWatermark(t *testing.T) {
 		}
 	})
 }
+
+type scriptedEKlaim struct {
+	mu       sync.Mutex
+	attempts map[string]int
+	fn       func(noSEP string, attempt int) (*eklaim.EKlaimGroupingResult, error)
+}
+
+func (s *scriptedEKlaim) GetClaimData(_ context.Context, noSEP string) (*eklaim.EKlaimGroupingResult, error) {
+	s.mu.Lock()
+	if s.attempts == nil {
+		s.attempts = make(map[string]int)
+	}
+	s.attempts[noSEP]++
+	att := s.attempts[noSEP]
+	s.mu.Unlock()
+	return s.fn(noSEP, att)
+}
+
+func (s *scriptedEKlaim) HealthCheck(_ context.Context) error { return nil }
+
+func TestEngine_WorkerB_FailFastNonRetryableAndRetryTransient(t *testing.T) {
+	store := newFakeStore()
+	now := time.Now().UTC()
+	_ = store.UpsertClaimFromSIMRS(context.Background(), simrs.SIMRSEpisode{NoSEP: "SEP-E2010", SIMRSUpdatedAt: now})
+	_ = store.UpsertClaimFromSIMRS(context.Background(), simrs.SIMRSEpisode{NoSEP: "SEP-E2101", SIMRSUpdatedAt: now})
+	_ = store.UpsertClaimFromSIMRS(context.Background(), simrs.SIMRSEpisode{NoSEP: "SEP-E2029", SIMRSUpdatedAt: now})
+	_ = store.UpsertClaimFromSIMRS(context.Background(), simrs.SIMRSEpisode{NoSEP: "SEP-HTTP503", SIMRSUpdatedAt: now})
+
+	prov := &scriptedEKlaim{
+		fn: func(noSEP string, attempt int) (*eklaim.EKlaimGroupingResult, error) {
+			switch noSEP {
+			case "SEP-E2010":
+				return nil, eklaim.ClassifyWSError(400, "E2010", "Klaim sudah final")
+			case "SEP-E2101":
+				return nil, eklaim.ClassifyWSError(400, "E2101", "Parameter tidak valid")
+			case "SEP-E2029":
+				if attempt < 3 {
+					return nil, eklaim.ClassifyWSError(400, "E2029", "Server sibuk")
+				}
+				return &eklaim.EKlaimGroupingResult{NoSEP: noSEP, TarifINACBG: 4500000}, nil
+			case "SEP-HTTP503":
+				if attempt < 2 {
+					return nil, eklaim.ClassifyHTTPStatusError(503)
+				}
+				return &eklaim.EKlaimGroupingResult{NoSEP: noSEP, TarifINACBG: 5500000}, nil
+			default:
+				return nil, nil
+			}
+		},
+	}
+
+	eng := NewEngine(store, simrs.NewMockAdapter(), prov, vklaim.NewMockAdapter(), EngineOptions{
+		MaxRetries:  4,
+		BaseBackoff: time.Millisecond,
+	})
+
+	res, err := eng.RunWorkerB(context.Background())
+	if err != nil {
+		t.Fatalf("RunWorkerB should finish batch with PARTIAL status, got err: %v", err)
+	}
+	if res.Status != "PARTIAL" || res.RecordsFetched != 4 || res.RecordsUpserted != 2 || res.RecordsFailed != 2 {
+		t.Fatalf("unexpected RunWorkerB result: %+v", res)
+	}
+	if prov.attempts["SEP-E2010"] != 1 {
+		t.Errorf("E2010 should fail-fast with 1 attempt, got %d", prov.attempts["SEP-E2010"])
+	}
+	if prov.attempts["SEP-E2101"] != 1 {
+		t.Errorf("E2101 should fail-fast with 1 attempt, got %d", prov.attempts["SEP-E2101"])
+	}
+	if prov.attempts["SEP-E2029"] != 3 {
+		t.Errorf("E2029 should retry until attempt 3, got %d", prov.attempts["SEP-E2029"])
+	}
+	if prov.attempts["SEP-HTTP503"] != 2 {
+		t.Errorf("HTTP 503 should retry until attempt 2, got %d", prov.attempts["SEP-HTTP503"])
+	}
+}
+
+type idrgSyncStoreStub struct {
+	*fakeStore
+}
+
+func (s *idrgSyncStoreStub) SaveClaimIDRGFromEKlaim(_ context.Context, _ eklaim.EKlaimGroupingResult, _ string) error {
+	return nil
+}
+
+func TestEngine_SyncClaimIDRG_ErrorClassification(t *testing.T) {
+	store := &idrgSyncStoreStub{fakeStore: newFakeStore()}
+
+	// 1. E2004 -> IDRGClaimNotFound, nil error
+	engNotFound := NewEngine(store, nil, &flakyEKlaim{err: eklaim.ClassifyWSError(400, "E2004", "Not found")}, nil, EngineOptions{EnableIDRG: true})
+	status, err := engNotFound.SyncClaimIDRG(context.Background(), "SEP-404", "")
+	if err != nil || status != IDRGClaimNotFound {
+		t.Fatalf("expected IDRGClaimNotFound with nil err, got status=%s err=%v", status, err)
+	}
+
+	// 2. Non-retryable E2010 -> wraps ErrIDRGUpstream + ErrNonRetryableWS + *EKlaimWSError
+	engFailFast := NewEngine(store, nil, &flakyEKlaim{err: eklaim.ClassifyWSError(400, "E2010", "Klaim terkunci")}, nil, EngineOptions{EnableIDRG: true})
+	_, err = engFailFast.SyncClaimIDRG(context.Background(), "SEP-2010", "")
+	if !errors.Is(err, ErrIDRGUpstream) || !errors.Is(err, eklaim.ErrNonRetryableWS) {
+		t.Fatalf("expected ErrIDRGUpstream wrapping ErrNonRetryableWS, got %v", err)
+	}
+	var wsErr *eklaim.EKlaimWSError
+	if !errors.As(err, &wsErr) || wsErr.ErrorNo != "E2010" {
+		t.Fatalf("expected EKlaimWSError with ErrorNo=E2010, got %+v", wsErr)
+	}
+}

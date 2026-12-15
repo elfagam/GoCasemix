@@ -34,28 +34,30 @@ type Config struct {
 	JWTRefreshTTL      time.Duration
 	CookieSecure       bool
 	CORSAllowedOrigins []string
+	HTTPSOrigin        string
 
 	// Worker A: SIMRS Khanza Read-Only
-	SIMRSAdapterMode string // mock | http | mysql_ro
+	SIMRSAdapterMode  string // mock | http | mysql_ro
 	SIMRSPollInterval time.Duration
-	SIMRSAPIBaseURL  string
-	SIMRSAPIToken    string
-	SIMRSMySQLRODSN  string
+	SIMRSAPIBaseURL   string
+	SIMRSAPIToken     string
+	SIMRSMySQLRODSN   string
 
 	// Worker B: E-Klaim Kemenkes
-	EKlaimAdapterMode  string // mock | live
+	EKlaimAdapterMode  string // disabled | mock | live
 	EKlaimPollInterval time.Duration
 	EKlaimBaseURL      string
 	EKlaimSecretKey    string
 	EKLAIMKodeRS       string
+	EKlaimDebugMode    bool
 
 	// Worker C: V-Klaim BPJS Kesehatan
-	VKlaimAdapterMode string // mock | live
+	VKlaimAdapterMode  string // mock | live
 	VKlaimPollInterval time.Duration
-	VKlaimBaseURL     string
-	VKlaimConsID      string
-	VKlaimSecretKey   string
-	VKlaimUserKey     string
+	VKlaimBaseURL      string
+	VKlaimConsID       string
+	VKlaimSecretKey    string
+	VKlaimUserKey      string
 }
 
 // Load reads environment variables, applies safe development defaults, and validates invariants.
@@ -172,6 +174,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		JWTRefreshTTL:      getDur("JWT_REFRESH_TTL", 7*24*time.Hour),
 		CookieSecure:       getBool("COOKIE_SECURE", false),
 		CORSAllowedOrigins: origins,
+		HTTPSOrigin:        getStr("GOCASEMIX_HTTPS_ORIGIN", ""),
 
 		SIMRSAdapterMode:  strings.ToLower(getStr("SIMRS_ADAPTER_MODE", "mock")),
 		SIMRSPollInterval: getDur("SIMRS_POLL_INTERVAL", 15*time.Minute),
@@ -181,9 +184,10 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 
 		EKlaimAdapterMode:  strings.ToLower(getStr("EKLAIM_ADAPTER_MODE", "mock")),
 		EKlaimPollInterval: getDur("EKLAIM_POLL_INTERVAL", 30*time.Minute),
-		EKlaimBaseURL:      strings.TrimRight(getStrAlias("EKLAIM_BASE_URL", "EKLAIM_WS_URL", ""), "/"),
-		EKlaimSecretKey:    getStrAlias("EKLAIM_SECRET_KEY", "EKLAIM_ENCRYPTION_KEY", ""),
+		EKlaimBaseURL:      strings.TrimRight(getStrAlias("EKLAIM_BASE_URL", "EKLAIM_WS_URL", getStr("INACBG_BASE_URL", "")), "/"),
+		EKlaimSecretKey:    getStrAlias("EKLAIM_SECRET_KEY", "EKLAIM_ENCRYPTION_KEY", getStr("INACBG_KEY", "")),
 		EKLAIMKodeRS:       getStr("EKLAIM_KODE_RS", ""),
+		EKlaimDebugMode:    getBool("EKLAIM_DEBUG_MODE", false),
 
 		VKlaimAdapterMode:  strings.ToLower(getStr("VKLAIM_ADAPTER_MODE", "mock")),
 		VKlaimPollInterval: getDur("VKLAIM_POLL_INTERVAL", 60*time.Minute),
@@ -200,6 +204,14 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, errors.Join(errs...)
 	}
 	return cfg, nil
+}
+
+func (c Config) HasLiveSIMRS() bool {
+	return c.SIMRSAdapterMode == "mysql_ro" || c.SIMRSAdapterMode == "http"
+}
+
+func (c Config) SupportsHistoricalImport() bool {
+	return c.HasLiveSIMRS() && c.VKlaimAdapterMode == "live"
 }
 
 // Validate enforces structural and security invariants on loaded configuration.
@@ -229,6 +241,9 @@ func (c Config) Validate() error {
 			errs = append(errs, errors.New("COOKIE_SECURE must be true in production"))
 		}
 	}
+	if (c.AppEnv == "production" || c.AppEnv == "prod") && c.EKlaimDebugMode {
+		errs = append(errs, errors.New("EKLAIM_DEBUG_MODE must be false in production"))
+	}
 
 	switch c.SIMRSAdapterMode {
 	case "mock":
@@ -245,13 +260,13 @@ func (c Config) Validate() error {
 	}
 
 	switch c.EKlaimAdapterMode {
-	case "mock":
+	case "mock", "disabled":
 	case "live":
-		if c.EKlaimBaseURL == "" || len(c.EKlaimSecretKey) != 64 {
+		if c.EKlaimBaseURL == "" || (!c.EKlaimDebugMode && len(c.EKlaimSecretKey) != 64) {
 			errs = append(errs, errors.New("EKLAIM_BASE_URL and 64-char hex EKLAIM_SECRET_KEY are required when EKLAIM_ADAPTER_MODE=live"))
 		}
 	default:
-		errs = append(errs, fmt.Errorf("unsupported EKLAIM_ADAPTER_MODE %q (allowed: mock, live)", c.EKlaimAdapterMode))
+		errs = append(errs, fmt.Errorf("unsupported EKLAIM_ADAPTER_MODE %q (allowed: disabled, mock, live)", c.EKlaimAdapterMode))
 	}
 
 	switch c.VKlaimAdapterMode {
