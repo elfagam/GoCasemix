@@ -7,23 +7,27 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rsas/gocasemix/backend/internal/calendar"
 	"github.com/rsas/gocasemix/backend/internal/metrics"
 	"github.com/rsas/gocasemix/backend/internal/middleware"
 	"github.com/rsas/gocasemix/backend/internal/repository"
 	"github.com/rsas/gocasemix/backend/internal/worker"
+	"github.com/rsas/gocasemix/backend/internal/worker/eklaim"
 )
 
 // OperationalHandler serves Wave 2 operational CRUD endpoints with RBAC, SMF isolation, and audit logging.
 type OperationalHandler struct {
-	repo       repository.Repository
-	engine     *worker.Engine
-	enableIDRG bool
+	repo                    repository.Repository
+	engine                  *worker.Engine
+	enableIDRG              bool
+	eklaimLive              bool
+	enableEKlaimClaimStatus bool
 }
 
-func NewOperationalHandler(repo repository.Repository, engine *worker.Engine, enableIDRG bool) *OperationalHandler {
-	return &OperationalHandler{repo: repo, engine: engine, enableIDRG: enableIDRG}
+func NewOperationalHandler(repo repository.Repository, engine *worker.Engine, enableIDRG, eklaimLive bool) *OperationalHandler {
+	return &OperationalHandler{repo: repo, engine: engine, enableIDRG: enableIDRG, eklaimLive: eklaimLive}
 }
 
 func actorIDFromReq(r *http.Request) *int64 {
@@ -60,6 +64,23 @@ func (h *OperationalHandler) ListPendings(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"items": items}, enableIDRG, filter.SMFCode)
 }
 
+func (h *OperationalHandler) SearchOperationalClaims(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	noSEP := strings.Join(strings.Fields(r.Header.Get("X-Claim-SEP")), "")
+	if len(noSEP) < 4 || len(noSEP) > 40 {
+		writeError(w, http.StatusBadRequest, "INVALID_SEP", "Masukkan minimal 4 karakter awal atau 6 digit terakhir nomor SEP.", nil)
+		return
+	}
+	ctx := r.Context()
+	smfScope := middleware.SMFScopeFromContext(ctx)
+	items, err := h.repo.SearchOperationalClaims(ctx, noSEP, smfScope)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "LOOKUP_ERROR", "Gagal mencari data SEP.", nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items}, effectiveEnableIDRG(ctx, h.repo, h.enableIDRG), smfScope)
+}
+
 func (h *OperationalHandler) SearchPendingClaims(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	filter, err := parseDashboardFilter(r)
@@ -67,9 +88,9 @@ func (h *OperationalHandler) SearchPendingClaims(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusBadRequest, "INVALID_FILTER", err.Error(), nil)
 		return
 	}
-	noSEP := strings.TrimSpace(r.Header.Get("X-Claim-SEP"))
+	noSEP := strings.Join(strings.Fields(r.Header.Get("X-Claim-SEP")), "")
 	if noSEP != "" && (len(noSEP) < 4 || len(noSEP) > 40) {
-		writeError(w, http.StatusBadRequest, "INVALID_SEP", "Masukkan 4–40 karakter awal nomor SEP.", nil)
+		writeError(w, http.StatusBadRequest, "INVALID_SEP", "Masukkan minimal 4 karakter awal atau 6 digit terakhir nomor SEP.", nil)
 		return
 	}
 	ctx := r.Context()
@@ -548,6 +569,15 @@ func (h *OperationalHandler) ListDPJPQueries(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "INVALID_FILTER", err.Error(), nil)
 		return
 	}
+	if values := r.Header.Values("X-Claim-SEP"); len(values) > 0 {
+		w.Header().Set("Cache-Control", "no-store")
+		noSEP := strings.TrimSpace(values[0])
+		if len(values) != 1 || noSEP == "" || len(noSEP) > 40 {
+			writeError(w, http.StatusBadRequest, "INVALID_SEP", "Gunakan satu nomor SEP lengkap.", nil)
+			return
+		}
+		filter.NoSEP, filter.Tahun, filter.Bulan = noSEP, 0, nil
+	}
 	targets := loadTargets(r.Context(), h.repo)
 	items, err := h.repo.ListDPJPQueries(r.Context(), filter, targets.SLADPJPQueryHours)
 	if err != nil {
@@ -559,6 +589,7 @@ func (h *OperationalHandler) ListDPJPQueries(w http.ResponseWriter, r *http.Requ
 }
 
 type createDPJPQueryRequest struct {
+	ParentQueryID        *int64     `json:"parent_query_id"`
 	NoSEP                string     `json:"no_sep"`
 	WaktuQuery           *time.Time `json:"waktu_query"`
 	SMFCode              string     `json:"smf_code"`
@@ -584,6 +615,10 @@ func (h *OperationalHandler) CreateDPJPQuery(w http.ResponseWriter, r *http.Requ
 	req.Isu = strings.TrimSpace(req.Isu)
 	if req.NoSEP == "" || req.Isu == "" {
 		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "no_sep dan isu wajib diisi.", nil)
+		return
+	}
+	if req.ParentQueryID != nil && (*req.ParentQueryID <= 0 || req.WaktuJawab != nil || req.JawabanDPJP != nil) {
+		writeError(w, http.StatusBadRequest, "INVALID_FOLLOW_UP", "Query lanjutan membutuhkan rujukan query awal dan respons baru dari DPJP.", nil)
 		return
 	}
 
@@ -641,7 +676,7 @@ func (h *OperationalHandler) CreateDPJPQuery(w http.ResponseWriter, r *http.Requ
 	}
 
 	smfCode := strings.ToUpper(strings.TrimSpace(req.SMFCode))
-	if smfCode == "" {
+	if smfCode == "" || req.ParentQueryID != nil {
 		smfCode = claim.SMFCode
 	}
 	kodeDPJP := strings.TrimSpace(req.KodeDPJP)
@@ -659,6 +694,7 @@ func (h *OperationalHandler) CreateDPJPQuery(w http.ResponseWriter, r *http.Requ
 	}
 
 	rec := repository.DPJPQueryRecord{
+		ParentQueryID:        req.ParentQueryID,
 		NoSEP:                req.NoSEP,
 		WaktuQuery:           waktuQuery,
 		SMFCode:              smfCode,
@@ -676,7 +712,16 @@ func (h *OperationalHandler) CreateDPJPQuery(w http.ResponseWriter, r *http.Requ
 
 	created, err := h.repo.CreateDPJPQuery(ctx, rec, loadTargets(ctx, h.repo).SLADPJPQueryHours)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "CREATE_ERROR", "Gagal menyimpan query DPJP.", nil)
+		switch {
+		case errors.Is(err, repository.ErrConflict):
+			writeError(w, http.StatusConflict, "FOLLOW_UP_EXISTS", "Query lanjutan untuk rujukan ini sudah tercatat.", nil)
+		case errors.Is(err, repository.ErrInvalidState):
+			writeError(w, http.StatusConflict, "FOLLOW_UP_STATE_INVALID", "Query awal harus berstatus Perlu Klarifikasi Lanjutan.", nil)
+		case errors.Is(err, repository.ErrNotFound):
+			writeError(w, http.StatusNotFound, "FOLLOW_UP_PARENT_NOT_FOUND", "Query awal untuk SEP dan SMF ini tidak ditemukan.", nil)
+		default:
+			writeError(w, http.StatusInternalServerError, "CREATE_ERROR", "Gagal menyimpan query DPJP.", nil)
+		}
 		return
 	}
 
@@ -717,6 +762,21 @@ func (h *OperationalHandler) PatchDPJPQuery(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "READ_ERROR", "Gagal memuat query DPJP.", nil)
+		return
+	}
+
+	if existing.LatestVerification != nil && (req.WaktuJawab != nil || req.JawabanDPJP != nil ||
+		req.Isu != nil || req.FormatQuery != nil || req.FaktaKlinis != nil || req.OpsiJawaban != nil || req.EtikaNetralConfirmed != nil) {
+		writeError(w, http.StatusConflict, "DPJP_QUERY_REVIEWED", "Isi query dan respons telah ditelaah. Gunakan query lanjutan bila perlu klarifikasi.", nil)
+		return
+	}
+	if existing.DPJPUserID != nil && (req.WaktuJawab != nil || req.JawabanDPJP != nil) {
+		writeError(w, http.StatusConflict, "DPJP_INBOX_RESPONSE_REQUIRED", "Respons query yang sudah ditugaskan dicatat melalui kotak masuk DPJP.", nil)
+		return
+	}
+	if existing.DPJPOpenedAt != nil && (req.Isu != nil || req.FormatQuery != nil || req.FaktaKlinis != nil ||
+		req.OpsiJawaban != nil || req.EtikaNetralConfirmed != nil) {
+		writeError(w, http.StatusConflict, "DPJP_QUERY_OPENED", "Isi query sudah dibuka oleh DPJP.", nil)
 		return
 	}
 
@@ -843,13 +903,18 @@ func (h *OperationalHandler) CreateCodingAudit(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	req.KodeKoder = strings.TrimSpace(req.KodeKoder)
+	req.KodeKoder = strings.ToUpper(strings.TrimSpace(req.KodeKoder))
 	req.SMFCode = strings.ToUpper(strings.TrimSpace(req.SMFCode))
+	scope := middleware.SMFScopeFromContext(r.Context())
+	if scope != "" && req.SMFCode != scope {
+		writeError(w, http.StatusForbidden, "SMF_SCOPE_FORBIDDEN", "SMF rekap berada di luar cakupan permintaan.", nil)
+		return
+	}
 	if req.SMFCode == "" {
 		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "smf_code wajib diisi sesuai kontrak C1.", nil)
 		return
 	}
-	if req.KodeKoder == "" || req.Tahun < 2020 || req.Bulan < 1 || req.Bulan > 12 {
+	if req.KodeKoder == "" || utf8.RuneCountInString(req.KodeKoder) > 32 || req.Tahun < 2020 || req.Bulan < 1 || req.Bulan > 12 {
 		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "tahun, bulan (1-12), dan kode_koder wajib valid.", nil)
 		return
 	}
@@ -872,6 +937,10 @@ func (h *OperationalHandler) CreateCodingAudit(w http.ResponseWriter, r *http.Re
 
 	ctx := r.Context()
 	created, err := h.repo.CreateCodingAudit(ctx, rec)
+	if errors.Is(err, repository.ErrCodingAuditMixedSource) {
+		writeError(w, http.StatusConflict, "AUDIT_MIXED_SOURCE", "Rekap periode, koder, dan SMF ini dihitung dari telaah per SEP. Perbarui hasil melalui register Telaah SEP.", nil)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "CREATE_ERROR", "Gagal menyimpan hasil audit koding.", nil)
 		return
@@ -885,12 +954,12 @@ func (h *OperationalHandler) CreateCodingAudit(w http.ResponseWriter, r *http.Re
 // --- 5. iDRG Parallel Cases (D06, D07) ---
 
 func (h *OperationalHandler) ListIDRGParallel(w http.ResponseWriter, r *http.Request) {
-	filter, err := parseOperationalFilter(r)
+	filter, err := parseDashboardFilter(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_FILTER", err.Error(), nil)
 		return
 	}
-	items, err := h.repo.ListIDRGParallelCases(r.Context(), filter)
+	items, err := h.repo.ListIDRGParallelCases(r.Context(), filter, strings.TrimSpace(r.URL.Query().Get("no_sep")))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "LIST_ERROR", "Gagal memuat daftar koding paralel iDRG.", nil)
 		return
@@ -899,11 +968,36 @@ func (h *OperationalHandler) ListIDRGParallel(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, map[string]any{"items": items}, enableIDRG, filter.SMFCode)
 }
 
+func (h *OperationalHandler) GetIDRGParallelDetail(w http.ResponseWriter, r *http.Request) {
+	noSEP := strings.TrimSpace(r.Header.Get("X-Claim-SEP"))
+	if noSEP == "" || utf8.RuneCountInString(noSEP) > 40 {
+		writeError(w, http.StatusBadRequest, "INVALID_SEP", "Pilih nomor SEP yang valid.", nil)
+		return
+	}
+	ctx := r.Context()
+	scope := middleware.SMFScopeFromContext(ctx)
+	detail, err := h.repo.GetIDRGParallelDetail(ctx, noSEP, scope)
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "SEP_NOT_FOUND", "Nomor SEP tidak ditemukan pada cakupan klaim.", nil)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "LOOKUP_ERROR", "Gagal memuat pembanding INA-CBG dan koding paralel.", nil)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, struct {
+		repository.IDRGParallelDetail
+		CanSyncEKlaim bool `json:"can_sync_eklaim"`
+	}{detail, h.canSyncClaimIDRG()}, effectiveEnableIDRG(ctx, h.repo, h.enableIDRG), scope)
+}
+
 type createIDRGParallelRequest struct {
 	NoSEP             string  `json:"no_sep"`
 	IDRGCode          string  `json:"idrg_code"`
 	SeverityIDRG      string  `json:"severity_idrg"`
-	TarifIDRGSimulasi int64   `json:"tarif_idrg_simulasi"`
+	TarifIDRGSimulasi *int64  `json:"tarif_idrg_simulasi"`
+	Status            string  `json:"status"`
 	PenyebabBeda      *string `json:"penyebab_beda"`
 	Catatan           string  `json:"catatan"`
 }
@@ -916,15 +1010,35 @@ func (h *OperationalHandler) CreateIDRGParallel(w http.ResponseWriter, r *http.R
 	}
 
 	req.NoSEP = strings.TrimSpace(req.NoSEP)
-	req.IDRGCode = strings.TrimSpace(req.IDRGCode)
+	req.IDRGCode = strings.ToUpper(strings.TrimSpace(req.IDRGCode))
 	req.SeverityIDRG = strings.ToUpper(strings.TrimSpace(req.SeverityIDRG))
 
-	if req.NoSEP == "" || req.IDRGCode == "" || req.TarifIDRGSimulasi < 0 {
-		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "no_sep, idrg_code, dan tarif_idrg_simulasi >= 0 wajib diisi.", nil)
+	req.Status = strings.ToUpper(strings.TrimSpace(req.Status))
+	if req.Status == "" {
+		req.Status = repository.IDRGParallelReady
+	}
+	if req.NoSEP == "" || utf8.RuneCountInString(req.NoSEP) > 40 || utf8.RuneCountInString(req.IDRGCode) > 32 {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Pilih SEP yang valid dan gunakan maksimal 32 karakter untuk kode iDRG.", nil)
 		return
 	}
-	if _, ok := metrics.SeverityOrdinal(req.SeverityIDRG); !ok {
-		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "severity_idrg harus salah satu dari 0, I, II, III.", nil)
+	if req.Status != repository.IDRGParallelDraft && req.Status != repository.IDRGParallelReady {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Status harus DRAFT atau READY.", nil)
+		return
+	}
+	if req.Status == repository.IDRGParallelReady && req.IDRGCode == "" {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Isi kode iDRG untuk menyimpan sampel.", nil)
+		return
+	}
+	if req.Status == repository.IDRGParallelReady && eklaim.InvalidIDRGCode(req.IDRGCode) {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Hasil iDRG ungroupable hanya dapat disimpan sebagai draf.", nil)
+		return
+	}
+	if req.TarifIDRGSimulasi != nil && *req.TarifIDRGSimulasi <= 0 {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Tarif iDRG harus lebih dari Rp0. Kosongkan jika belum tersedia.", nil)
+		return
+	}
+	if _, ok := metrics.SeverityOrdinal(req.SeverityIDRG); req.SeverityIDRG != "" && !ok {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Severity iDRG harus salah satu dari 0, I, II, III.", nil)
 		return
 	}
 	if req.PenyebabBeda != nil {
@@ -940,26 +1054,25 @@ func (h *OperationalHandler) CreateIDRGParallel(w http.ResponseWriter, r *http.R
 	}
 
 	ctx := r.Context()
-	if _, err := h.repo.LookupClaimBySEP(ctx, req.NoSEP); err != nil {
-		if errors.Is(err, repository.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "SEP_NOT_FOUND", "Nomor SEP tidak ditemukan pada data klaim.", nil)
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "LOOKUP_ERROR", "Gagal mencari data SEP.", nil)
+	scope := middleware.SMFScopeFromContext(ctx)
+	rec := repository.IDRGParallelRecord{
+		IDRGParallelBaseline: repository.IDRGParallelBaseline{NoSEP: req.NoSEP},
+		IDRGGrouping: repository.IDRGGrouping{
+			IDRGCode: req.IDRGCode, SeverityIDRG: req.SeverityIDRG, TarifIDRGSimulasi: req.TarifIDRGSimulasi,
+		},
+		Status: req.Status, PenyebabBeda: req.PenyebabBeda,
+		Catatan: strings.TrimSpace(req.Catatan), CodedBy: actorIDFromReq(r),
+	}
+
+	created, err := h.repo.UpsertIDRGParallelCase(ctx, rec, scope)
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "SEP_NOT_FOUND", "Nomor SEP tidak ditemukan pada cakupan klaim.", nil)
 		return
 	}
-
-	rec := repository.IDRGParallelRecord{
-		NoSEP:             req.NoSEP,
-		IDRGCode:          req.IDRGCode,
-		SeverityIDRG:      req.SeverityIDRG,
-		TarifIDRGSimulasi: req.TarifIDRGSimulasi,
-		PenyebabBeda:      req.PenyebabBeda,
-		Catatan:           strings.TrimSpace(req.Catatan),
-		CodedBy:           actorIDFromReq(r),
+	if errors.Is(err, repository.ErrInvalidState) {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Sampel memerlukan pasangan tarif atau severity INA-CBG dan iDRG yang valid. Simpan draf jika belum tersedia.", nil)
+		return
 	}
-
-	created, err := h.repo.UpsertIDRGParallelCase(ctx, rec)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "CREATE_ERROR", "Gagal menyimpan koding paralel iDRG.", nil)
 		return
@@ -967,5 +1080,5 @@ func (h *OperationalHandler) CreateIDRGParallel(w http.ResponseWriter, r *http.R
 
 	middleware.RecordAudit(ctx, h.repo, r, "CREATE", "idrg_parallel_cases", strconv.FormatInt(created.ID, 10), nil, created, "Input koding paralel iDRG")
 	enableIDRG := effectiveEnableIDRG(ctx, h.repo, h.enableIDRG)
-	writeJSON(w, http.StatusCreated, created, enableIDRG, "")
+	writeJSON(w, http.StatusCreated, created, enableIDRG, scope)
 }

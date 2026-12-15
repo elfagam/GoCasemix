@@ -731,6 +731,112 @@ func firstOptionalIntPtr(raws ...json.RawMessage) *int {
 	return nil
 }
 
+func (a *LiveAdapter) GetClaimStatus(ctx context.Context, noSEP string) (*EKlaimClaimStatus, error) {
+	sep := strings.TrimSpace(noSEP)
+	var payload eklaimWSRequest
+	payload.Metadata.Method = "get_claim_status"
+	payload.Data.NomorSEP = sep
+
+	rawReq, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal eklaim status request: %w", err)
+	}
+
+	useDebug := a.debugMode && !isProductionEnv(a.appEnv)
+	endpoint := a.baseURL
+	var reqBody []byte
+	if useDebug {
+		u, err := url.Parse(a.baseURL)
+		if err != nil {
+			return nil, fmt.Errorf("parse eklaim base url: %w", err)
+		}
+		q := u.Query()
+		q.Set("mode", "debug")
+		u.RawQuery = q.Encode()
+		endpoint = u.String()
+		reqBody = rawReq
+	} else {
+		encrypted, err := crypto.EncryptEKlaim(rawReq, a.secretKey)
+		if err != nil {
+			return nil, err
+		}
+		reqBody = []byte(encrypted)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
+	if err != nil {
+		return nil, fmt.Errorf("build eklaim status http request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if a.kodeRS != "" {
+		httpReq.Header.Set("X-Kode-RS", a.kodeRS)
+	}
+
+	resp, err := a.client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("eklaim status http post: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read eklaim status response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, ClassifyHTTPStatusError(resp.StatusCode)
+	}
+
+	var plaintext []byte
+	if useDebug {
+		plaintext = respBody
+	} else {
+		plaintext, err = crypto.DecryptEKlaim(string(respBody), a.secretKey)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	var env struct {
+		Metadata struct {
+			Code    json.RawMessage `json:"code"`
+			Message string          `json:"message"`
+			ErrorNo string          `json:"error_no,omitempty"`
+		} `json:"metadata"`
+		Response *struct {
+			Data *struct {
+				KlaimStatusCD string `json:"klaim_status_cd"`
+				Status        string `json:"status"`
+			} `json:"data"`
+			KlaimStatusCD string `json:"klaim_status_cd"`
+			Status        string `json:"status"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal(plaintext, &env); err != nil {
+		return nil, fmt.Errorf("decode eklaim status json: %w", err)
+	}
+
+	metaCode := parseMetaCode(env.Metadata.Code)
+	if metaCode != 200 {
+		return nil, ClassifyWSError(metaCode, env.Metadata.ErrorNo, env.Metadata.Message)
+	}
+	status := ""
+	statusCD := ""
+	if env.Response != nil {
+		statusCD = strings.TrimSpace(env.Response.KlaimStatusCD)
+		status = strings.TrimSpace(env.Response.Status)
+		if env.Response.Data != nil {
+			statusCD = firstNonEmpty(env.Response.Data.KlaimStatusCD, statusCD)
+			status = firstNonEmpty(env.Response.Data.Status, status)
+		}
+	}
+	resolved := firstNonEmpty(status, statusCD)
+	return &EKlaimClaimStatus{
+		NoSEP:         sep,
+		Status:        resolved,
+		KlaimStatusCD: statusCD,
+	}, nil
+}
+
 func (a *LiveAdapter) HealthCheck(ctx context.Context) error {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, a.baseURL, nil)
 	if err != nil {

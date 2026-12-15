@@ -8,6 +8,7 @@ import (
 
 	"github.com/rsas/gocasemix/backend/internal/calendar"
 	"github.com/rsas/gocasemix/backend/internal/metrics"
+	"github.com/rsas/gocasemix/backend/internal/worker/eklaim"
 )
 
 func (r *MemoryRepository) seedWave2Defaults(now time.Time) {
@@ -217,6 +218,50 @@ func (r *MemoryRepository) LookupClaimBySEP(_ context.Context, noSEP string) (*C
 	}, nil
 }
 
+func (r *MemoryRepository) SearchOperationalClaims(_ context.Context, noSEP, smfScope string) ([]OperationalClaimOption, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	checklists := make(map[string]int64, len(r.riDocChecklists))
+	for _, rec := range r.riDocChecklists {
+		checklists[rec.NoSEP] = rec.ID
+	}
+	items := make([]OperationalClaimOption, 0)
+	suffix := isSEPSuffix(noSEP)
+	upperSEP := strings.ToUpper(noSEP)
+	for _, c := range r.claims {
+		if smfScope != "" && c.SMFCode != smfScope {
+			continue
+		}
+		if !strings.HasPrefix(c.NoSEP, noSEP) && !strings.HasPrefix(c.NoSEP, upperSEP) &&
+			!(suffix && strings.HasSuffix(c.NoSEP, noSEP)) {
+			continue
+		}
+		item := OperationalClaimOption{
+			NoSEP: c.NoSEP, SMFCode: c.SMFCode, JenisRawat: c.JenisRawat, TglPulang: c.TglPulang.Format(time.DateOnly), KodeDPJP: c.KodeDPJP,
+		}
+		if id, ok := checklists[c.NoSEP]; ok && c.JenisRawat == "RI" {
+			item.RIChecklistID = &id
+		}
+		items = append(items, item)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if (items[i].NoSEP == noSEP) != (items[j].NoSEP == noSEP) {
+			return items[i].NoSEP == noSEP
+		}
+		if (items[i].NoSEP == upperSEP) != (items[j].NoSEP == upperSEP) {
+			return items[i].NoSEP == upperSEP
+		}
+		if suffix && strings.HasSuffix(items[i].NoSEP, noSEP) != strings.HasSuffix(items[j].NoSEP, noSEP) {
+			return strings.HasSuffix(items[i].NoSEP, noSEP)
+		}
+		if items[i].TglPulang != items[j].TglPulang {
+			return items[i].TglPulang > items[j].TglPulang
+		}
+		return items[i].NoSEP < items[j].NoSEP
+	})
+	return items[:min(len(items), 15)], nil
+}
+
 func pendingNominal(amount int64) *int64 {
 	if amount <= 0 {
 		return nil
@@ -228,33 +273,44 @@ func (r *MemoryRepository) SearchPendingClaims(_ context.Context, filter Dashboa
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	items := make([]PendingClaimOption, 0)
-	registered := make(map[string]bool)
-	if noSEP == "" {
-		for _, p := range r.pendings {
-			registered[p.NoSEP] = true
-		}
+	registered := make(map[string]bool, len(r.pendings))
+	for _, p := range r.pendings {
+		registered[p.NoSEP] = true
 	}
+	suffix := isSEPSuffix(noSEP)
+	upperSEP := strings.ToUpper(noSEP)
 	for _, c := range r.claims {
 		if filter.SMFCode != "" && c.SMFCode != filter.SMFCode {
 			continue
 		}
-		if noSEP == "" {
-			if c.StatusKlaim != "PENDING" || registered[c.NoSEP] || c.TglPulang.Year() != filter.Tahun ||
+		if c.NoSEP != noSEP && c.NoSEP != upperSEP {
+			if c.StatusKlaim != "PENDING" || c.TglPulang.Year() != filter.Tahun ||
 				(filter.Bulan != nil && int(c.TglPulang.Month()) != *filter.Bulan) ||
 				(filter.JenisRawat != "" && c.JenisRawat != filter.JenisRawat) {
 				continue
 			}
-		} else if c.NoSEP != noSEP && (c.StatusKlaim != "PENDING" || !strings.HasPrefix(c.NoSEP, noSEP)) {
-			continue
+			if noSEP == "" && registered[c.NoSEP] {
+				continue
+			}
+			if noSEP != "" && !strings.HasPrefix(c.NoSEP, noSEP) && !strings.HasPrefix(c.NoSEP, upperSEP) &&
+				!(suffix && strings.HasSuffix(c.NoSEP, noSEP)) {
+				continue
+			}
 		}
 		items = append(items, PendingClaimOption{
 			NoSEP: c.NoSEP, TglPulang: c.TglPulang.Format(time.DateOnly), JenisRawat: c.JenisRawat,
-			SMFCode: c.SMFCode, StatusKlaim: c.StatusKlaim, NilaiDiajukan: pendingNominal(c.NilaiDiajukan),
+			SMFCode: c.SMFCode, StatusKlaim: c.StatusKlaim, NilaiDiajukan: pendingNominal(c.NilaiDiajukan), HasRegister: registered[c.NoSEP],
 		})
 	}
 	sort.Slice(items, func(i, j int) bool {
-		if items[i].NoSEP == noSEP || items[j].NoSEP == noSEP {
+		if (items[i].NoSEP == noSEP) != (items[j].NoSEP == noSEP) {
 			return items[i].NoSEP == noSEP
+		}
+		if (items[i].NoSEP == upperSEP) != (items[j].NoSEP == upperSEP) {
+			return items[i].NoSEP == upperSEP
+		}
+		if suffix && strings.HasSuffix(items[i].NoSEP, noSEP) != strings.HasSuffix(items[j].NoSEP, noSEP) {
+			return strings.HasSuffix(items[i].NoSEP, noSEP)
 		}
 		if items[i].TglPulang != items[j].TglPulang {
 			return items[i].TglPulang > items[j].TglPulang
@@ -398,21 +454,13 @@ func (r *MemoryRepository) QueryD03RegistrationCoverage(_ context.Context, filte
 	return coverage, nil
 }
 
-func (r *MemoryRepository) QueryD05Rows(_ context.Context, filter DashboardFilter) ([]metrics.D05AuditRow, error) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
+func (r *MemoryRepository) QueryD05Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D05AuditRow, error) {
+	audits, err := r.ListCodingAudits(ctx, OperationalFilter{Tahun: filter.Tahun, Bulan: filter.Bulan, SMFCode: filter.SMFCode})
+	if err != nil {
+		return nil, err
+	}
 	var out []metrics.D05AuditRow
-	for _, a := range r.codingAudits {
-		if filter.Tahun > 0 && a.Tahun != filter.Tahun {
-			continue
-		}
-		if filter.Bulan != nil && a.Bulan != *filter.Bulan {
-			continue
-		}
-		if filter.SMFCode != "" && a.SMFCode != filter.SMFCode {
-			continue
-		}
+	for _, a := range audits {
 		out = append(out, metrics.D05AuditRow{
 			KodeKoder:           a.KodeKoder,
 			SMFCode:             a.SMFCode,
@@ -430,6 +478,12 @@ func (r *MemoryRepository) QueryD06D07Rows(_ context.Context, filter DashboardFi
 
 	d06Map := make(map[string]*metrics.D06RowInput)
 	var d07Rows []metrics.D07RowInput
+	ready := make(map[string]IDRGGrouping)
+	for _, entry := range r.idrgParallels {
+		if entry.Status == IDRGParallelReady {
+			ready[entry.NoSEP] = entry.IDRGGrouping
+		}
+	}
 
 	for _, c := range r.claims {
 		if !matchesClaimFilter(c, filter) {
@@ -441,23 +495,23 @@ func (r *MemoryRepository) QueryD06D07Rows(_ context.Context, filter DashboardFi
 			d06Map[c.SMFCode] = agg
 		}
 		agg.TotalSEP++
-		if c.TarifIDRGSimulasi != nil {
+		grouping, manual := ready[c.NoSEP]
+		if !manual && c.hasActiveIDRGGrouping() {
+			grouping = c.IDRGGrouping
+		}
+		if c.hasValidINACBGBaseline() && c.TarifINACBG > 0 && grouping.TarifIDRGSimulasi != nil && *grouping.TarifIDRGSimulasi > 0 {
 			agg.ParalelCount++
 			agg.SumTarifINACBGParalel += c.TarifINACBG
-			agg.SumTarifIDRGSimulasi += *c.TarifIDRGSimulasi
+			agg.SumTarifIDRGSimulasi += *grouping.TarifIDRGSimulasi
 		}
 
-		sevIDRG := "NONE"
-		if c.SeverityIDRG != nil && *c.SeverityIDRG != "" {
-			sevIDRG = *c.SeverityIDRG
-		}
 		sevINACBG := c.SeverityINACBG
-		if sevINACBG == "" {
+		if sevINACBG == "" || !c.hasValidINACBGBaseline() {
 			sevINACBG = "NONE"
 		}
 		d07Rows = append(d07Rows, metrics.D07RowInput{
 			SeverityINACBG: sevINACBG,
-			SeverityIDRG:   sevIDRG,
+			SeverityIDRG:   grouping.SeverityIDRG,
 			Count:          1,
 		})
 	}
@@ -709,6 +763,9 @@ func (r *MemoryRepository) ListDPJPQueries(_ context.Context, filter Operational
 			continue
 		}
 		q.OutsidePeriod = !inPeriod
+		if claim := r.claims[q.NoSEP]; claim != nil {
+			q.JenisRawat = claim.JenisRawat
+		}
 		out = append(out, enrichDPJPQuery(q, slaHours))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
@@ -720,6 +777,9 @@ func (r *MemoryRepository) GetDPJPQueryByID(_ context.Context, id int64, slaHour
 	defer r.mu.RUnlock()
 	for _, q := range r.dpjpQueries {
 		if q.ID == id {
+			if claim := r.claims[q.NoSEP]; claim != nil {
+				q.JenisRawat = claim.JenisRawat
+			}
 			cp := enrichDPJPQuery(q, slaHours)
 			return &cp, nil
 		}
@@ -730,6 +790,25 @@ func (r *MemoryRepository) GetDPJPQueryByID(_ context.Context, id int64, slaHour
 func (r *MemoryRepository) CreateDPJPQuery(_ context.Context, rec DPJPQueryRecord, slaHours int) (DPJPQueryRecord, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	var parent *DPJPQueryRecord
+	if rec.ParentQueryID != nil {
+		for i := range r.dpjpQueries {
+			q := &r.dpjpQueries[i]
+			if q.ID == *rec.ParentQueryID && q.NoSEP == rec.NoSEP && q.SMFCode == rec.SMFCode {
+				parent = q
+				break
+			}
+		}
+		if parent == nil {
+			return DPJPQueryRecord{}, ErrNotFound
+		}
+		if parent.LatestVerification == nil || parent.LatestVerification.Outcome != DPJPReviewClarification {
+			return DPJPQueryRecord{}, ErrInvalidState
+		}
+		if parent.FollowUpQueryID != nil {
+			return DPJPQueryRecord{}, ErrConflict
+		}
+	}
 	now := time.Now().UTC()
 	rec.ID = r.nextID()
 	rec.CreatedAt = now
@@ -738,6 +817,9 @@ func (r *MemoryRepository) CreateDPJPQuery(_ context.Context, rec DPJPQueryRecor
 		rec.WaktuQuery = now
 	}
 	rec = enrichDPJPQuery(rec, slaHours)
+	if parent != nil {
+		parent.FollowUpQueryID = &rec.ID
+	}
 	r.dpjpQueries = append(r.dpjpQueries, rec)
 	return rec, nil
 }
@@ -748,7 +830,17 @@ func (r *MemoryRepository) UpdateDPJPQuery(_ context.Context, rec DPJPQueryRecor
 	now := time.Now().UTC()
 	for i := range r.dpjpQueries {
 		if r.dpjpQueries[i].ID == rec.ID {
-			rec.CreatedAt = r.dpjpQueries[i].CreatedAt
+			existing := r.dpjpQueries[i]
+			rec.CreatedAt = existing.CreatedAt
+			rec.DPJPAssignment = existing.DPJPAssignment
+			rec.ParentQueryID, rec.FollowUpQueryID, rec.LatestVerification = existing.ParentQueryID, existing.FollowUpQueryID, existing.LatestVerification
+			if existing.DPJPUserID != nil || existing.LatestVerification != nil {
+				rec.WaktuJawab, rec.JawabanDPJP = existing.WaktuJawab, existing.JawabanDPJP
+			}
+			if existing.DPJPOpenedAt != nil || existing.LatestVerification != nil {
+				rec.Isu, rec.FormatQuery, rec.FaktaKlinis = existing.Isu, existing.FormatQuery, existing.FaktaKlinis
+				rec.OpsiJawaban, rec.EtikaNetralConfirmed = existing.OpsiJawaban, existing.EtikaNetralConfirmed
+			}
 			rec.UpdatedAt = now
 			rec = enrichDPJPQuery(rec, slaHours)
 			r.dpjpQueries[i] = rec
@@ -762,19 +854,63 @@ func (r *MemoryRepository) ListCodingAudits(_ context.Context, filter Operationa
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]CodingAuditRecord, 0, len(r.codingAudits))
+	matches := func(a CodingAuditRecord) bool {
+		return (filter.SMFCode == "" || a.SMFCode == filter.SMFCode) &&
+			(filter.Tahun == 0 || a.Tahun == filter.Tahun) && (filter.Bulan == nil || a.Bulan == *filter.Bulan)
+	}
 	for _, a := range r.codingAudits {
-		if filter.SMFCode != "" && a.SMFCode != filter.SMFCode {
+		if matches(a) {
+			a.Source = "MANUAL"
+			out = append(out, a)
+		}
+	}
+	type key struct {
+		tahun, bulan int
+		smf, koder   string
+	}
+	groups := make(map[key]CodingAuditRecord)
+	for _, row := range r.codingAuditCases {
+		k := key{row.Tahun, row.Bulan, row.SMFCode, row.KodeKoder}
+		a, ok := groups[k]
+		if !ok {
+			unmeasured := 0
+			a = CodingAuditRecord{ID: -row.ID, Tahun: row.Tahun, Bulan: row.Bulan, KodeKoder: row.KodeKoder, SMFCode: row.SMFCode,
+				Source: "SEP", CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, DampakBelumDinilai: &unmeasured}
+		}
+		if !row.MasukD05 || !matches(a) {
 			continue
 		}
-		if filter.Tahun > 0 && a.Tahun != filter.Tahun {
-			continue
+		a.Sampel++
+		if row.Hasil == AuditCorrect {
+			a.Benar++
 		}
-		if filter.Bulan != nil && a.Bulan != *filter.Bulan {
-			continue
+		if row.Hasil == AuditCorrection {
+			if row.TarifAwal == nil || row.TarifKoreksi == nil {
+				(*a.DampakBelumDinilai)++
+			} else if *row.TarifAwal != *row.TarifKoreksi {
+				a.SalahBerdampakTarif++
+			}
 		}
+		if row.ID < -a.ID {
+			a.ID = -row.ID
+		}
+		if row.CreatedAt.Before(a.CreatedAt) {
+			a.CreatedAt = row.CreatedAt
+		}
+		if row.UpdatedAt.After(a.UpdatedAt) {
+			a.UpdatedAt = row.UpdatedAt
+		}
+		groups[k] = a
+	}
+	for _, a := range groups {
 		out = append(out, a)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].ID > out[j].ID
+		}
+		return out[i].UpdatedAt.After(out[j].UpdatedAt)
+	})
 	return out, nil
 }
 
@@ -782,10 +918,16 @@ func (r *MemoryRepository) CreateCodingAudit(_ context.Context, rec CodingAuditR
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now().UTC()
+	rec.Source = "MANUAL"
+	for _, row := range r.codingAuditCases {
+		if row.MasukD05 && row.sameGroup(rec) {
+			return rec, ErrCodingAuditMixedSource
+		}
+	}
 	for i := range r.codingAudits {
 		a := r.codingAudits[i]
-		if a.Tahun == rec.Tahun && a.Bulan == rec.Bulan && a.KodeKoder == rec.KodeKoder && a.SMFCode == rec.SMFCode {
-			rec.ID = a.ID
+		if a.Tahun == rec.Tahun && a.Bulan == rec.Bulan && strings.EqualFold(a.KodeKoder, rec.KodeKoder) && a.SMFCode == rec.SMFCode {
+			rec.ID, rec.KodeKoder = a.ID, a.KodeKoder
 			rec.CreatedAt = a.CreatedAt
 			rec.UpdatedAt = now
 			r.codingAudits[i] = rec
@@ -799,45 +941,83 @@ func (r *MemoryRepository) CreateCodingAudit(_ context.Context, rec CodingAuditR
 	return rec, nil
 }
 
-func (r *MemoryRepository) ListIDRGParallelCases(_ context.Context, filter OperationalFilter) ([]IDRGParallelRecord, error) {
+func (c *memClaim) hasActiveIDRGGrouping() bool {
+	return c.IDRGEKlaimSyncedAt != nil && !eklaim.InvalidIDRGCode(c.IDRGCode) &&
+		(c.EKlaimCoding == nil || !c.EKlaimCoding.IDRG.Ungroupable())
+}
+
+func (c *memClaim) hasValidINACBGBaseline() bool {
+	return !eklaim.InvalidINACBGCode(c.INACBGCode) && (c.EKlaimCoding == nil || !c.EKlaimCoding.INACBG.Ungroupable())
+}
+
+func idrgParallelBaselineForClaim(c *memClaim) IDRGParallelBaseline {
+	baseline := IDRGParallelBaseline{
+		NoSEP: c.NoSEP, SMFCode: c.SMFCode, JenisRawat: c.JenisRawat, TglPulang: c.TglPulang.Format(time.DateOnly),
+		INACBGCode: c.INACBGCode, SeverityINACBG: c.SeverityINACBG, TarifINACBG: c.TarifINACBG,
+	}
+	if !c.hasValidINACBGBaseline() {
+		baseline.SeverityINACBG = ""
+		baseline.TarifINACBG = 0
+	}
+	return baseline
+}
+
+func (r *MemoryRepository) ListIDRGParallelCases(_ context.Context, filter DashboardFilter, noSEP string) ([]IDRGParallelRecord, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]IDRGParallelRecord, 0, len(r.idrgParallels))
 	for _, p := range r.idrgParallels {
-		if filter.SMFCode != "" && p.SMFCode != filter.SMFCode {
+		c := r.claims[p.NoSEP]
+		if c == nil || !matchesClaimFilter(c, filter) || (noSEP != "" && noSEP != p.NoSEP) {
 			continue
 		}
-		if filter.NoSEP != "" && p.NoSEP != filter.NoSEP {
-			continue
-		}
+		p.IDRGParallelBaseline = idrgParallelBaselineForClaim(c)
+		p.setComparisons()
 		out = append(out, p)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
 	return out, nil
 }
 
-func (r *MemoryRepository) UpsertIDRGParallelCase(_ context.Context, rec IDRGParallelRecord) (IDRGParallelRecord, error) {
+func (r *MemoryRepository) GetIDRGParallelDetail(_ context.Context, noSEP, smfScope string) (IDRGParallelDetail, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	c := r.claims[noSEP]
+	if c == nil || (smfScope != "" && c.SMFCode != smfScope) {
+		return IDRGParallelDetail{}, ErrNotFound
+	}
+	detail := IDRGParallelDetail{IDRGParallelBaseline: idrgParallelBaselineForClaim(c), Coding: c.EKlaimCoding}
+	if c.hasActiveIDRGGrouping() {
+		detail.EKlaim = &IDRGEKlaimGrouping{IDRGGrouping: c.IDRGGrouping, SyncedAt: *c.IDRGEKlaimSyncedAt}
+	}
+	populateIDRGParallel510x(&detail, c.EKlaimAuditFlags)
+	for _, p := range r.idrgParallels {
+		if p.NoSEP == noSEP {
+			p.IDRGParallelBaseline = detail.IDRGParallelBaseline
+			p.setComparisons()
+			detail.Record = &p
+			break
+		}
+	}
+	return detail, nil
+}
+
+func (r *MemoryRepository) UpsertIDRGParallelCase(_ context.Context, rec IDRGParallelRecord, smfScope string) (IDRGParallelRecord, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	now := time.Now().UTC()
 
-	// Sync to claims table atomically (in-memory)
-	if c, ok := r.claims[rec.NoSEP]; ok {
-		rec.SMFCode = c.SMFCode
-		rec.INACBGCode = c.INACBGCode
-		rec.SeverityINACBG = c.SeverityINACBG
-		rec.TarifINACBG = c.TarifINACBG
-
-		code := rec.IDRGCode
-		sev := rec.SeverityIDRG
-		tarif := rec.TarifIDRGSimulasi
-		c.IDRGCode = &code
-		c.SeverityIDRG = &sev
-		c.TarifIDRGSimulasi = &tarif
+	c := r.claims[rec.NoSEP]
+	if c == nil || (smfScope != "" && c.SMFCode != smfScope) {
+		return IDRGParallelRecord{}, ErrNotFound
 	}
-	rec.SelisihTarif = rec.TarifIDRGSimulasi - rec.TarifINACBG
-	rec.IsSeverityDrop = metrics.IsSeverityDrop(rec.SeverityINACBG, rec.SeverityIDRG)
+	rec.IDRGParallelBaseline = idrgParallelBaselineForClaim(c)
+	rec.setComparisons()
+	if rec.Status == IDRGParallelReady && !rec.canCompare() {
+		return IDRGParallelRecord{}, ErrInvalidState
+	}
 
+	now := time.Now().UTC()
 	for i := range r.idrgParallels {
 		if r.idrgParallels[i].NoSEP == rec.NoSEP {
 			rec.ID = r.idrgParallels[i].ID

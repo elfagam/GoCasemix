@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/rsas/gocasemix/backend/internal/calendar"
 	"github.com/rsas/gocasemix/backend/internal/db"
 	"github.com/rsas/gocasemix/backend/internal/metrics"
 	"github.com/rsas/gocasemix/backend/internal/middleware"
@@ -350,18 +352,47 @@ func truncateRunes(s string, max int) string {
 	return string(runes[:max])
 }
 
+const (
+	eklaimDispatchRecheckLimit = 50
+	eklaimDispatchRecheckAge   = 24 * time.Hour
+	eklaimDispatchRecheckDays  = 180
+
+	bpjsMonitoringRecordedSQL = "(vklaim_synced_at IS NOT NULL AND status_klaim <> 'BELUM_KIRIM')"
+	eklaimSentToBPJSSQL       = "(tgl_kirim_klaim IS NOT NULL AND COALESCE(sumber_tgl_kirim_klaim, '') = '" + eklaim.SendSourceBPJS + "')"
+)
+
 func (r *PostgresRepository) ListPendingEKlaimSEPs(ctx context.Context, limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = 500
 	}
 	const q = `
-		SELECT no_sep
-		FROM claims
-		WHERE eklaim_synced_at IS NULL OR simrs_updated_at > eklaim_synced_at
-		ORDER BY tgl_pulang DESC NULLS LAST, simrs_updated_at DESC NULLS LAST
-		LIMIT $1
+		WITH pending AS (
+			SELECT no_sep, tgl_pulang, simrs_updated_at
+			FROM claims
+			WHERE eklaim_synced_at IS NULL OR simrs_updated_at > eklaim_synced_at
+			ORDER BY tgl_pulang DESC NULLS LAST, simrs_updated_at DESC NULLS LAST, no_sep
+			LIMIT $1
+		), rechecks AS (
+			SELECT no_sep, tgl_pulang, simrs_updated_at, eklaim_synced_at
+			FROM claims
+			WHERE eklaim_synced_at <= $2
+			  AND (simrs_updated_at IS NULL OR simrs_updated_at <= eklaim_synced_at)
+			  AND tgl_pulang >= $3::date
+			  AND NOT ` + eklaimSentToBPJSSQL + `
+			  AND NOT ` + bpjsMonitoringRecordedSQL + `
+			ORDER BY eklaim_synced_at, tgl_pulang DESC, simrs_updated_at DESC NULLS LAST, no_sep
+			LIMIT LEAST($4, $1 - (SELECT COUNT(*) FROM pending))
+		)
+		SELECT no_sep FROM (
+			SELECT 0 AS priority, NULL::timestamptz AS recheck_at, no_sep, tgl_pulang, simrs_updated_at FROM pending
+			UNION ALL
+			SELECT 1, eklaim_synced_at, no_sep, tgl_pulang, simrs_updated_at FROM rechecks
+		) candidates
+		ORDER BY priority, recheck_at, tgl_pulang DESC NULLS LAST, simrs_updated_at DESC NULLS LAST, no_sep
 	`
-	rows, err := r.pool.Query(ctx, q, limit)
+	now := time.Now()
+	rows, err := r.pool.Query(ctx, q, limit, now.Add(-eklaimDispatchRecheckAge),
+		calendar.DateKey(now.AddDate(0, 0, -eklaimDispatchRecheckDays)), eklaimDispatchRecheckLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -378,25 +409,28 @@ func (r *PostgresRepository) ListPendingEKlaimSEPs(ctx context.Context, limit in
 	return seps, rows.Err()
 }
 
-// Worker B: Update strictly E-Klaim/iDRG columns non-destructively and safely promote BELUM_KIRIM -> TERKIRIM.
+// Only replace a known BPJS send date with a new date from the same source.
+const replaceEKlaimSendDateSQL = `$7::date IS NOT NULL AND (
+	sumber_tgl_kirim_klaim IS NULL OR $11::text = '` + eklaim.SendSourceBPJS + `'
+	OR ($11::text <> '' AND sumber_tgl_kirim_klaim <> '` + eklaim.SendSourceBPJS + `')
+)`
+
+// Worker B updates grouping and send dates. D01 classifies submissions using their evidence.
 func (r *PostgresRepository) UpdateClaimFromEKlaim(ctx context.Context, res eklaim.EKlaimGroupingResult, enableIDRG bool) error {
-	var idrgCode, sevIDRG *string
-	var tarifIDRG *int64
-	if enableIDRG {
-		if res.IDRGCode != nil {
-			if trimmed := truncateRunes(*res.IDRGCode, 32); trimmed != "" {
-				idrgCode = &trimmed
-			}
-		}
-		if res.SeverityIDRG != nil {
-			if trimmed := strings.TrimSpace(*res.SeverityIDRG); trimmed != "" {
-				sevIDRG = &trimmed
-			}
-		}
-		if res.TarifIDRGSimulasi != nil && *res.TarifIDRGSimulasi > 0 {
-			v := *res.TarifIDRGSimulasi
-			tarifIDRG = &v
-		}
+	return updateClaimFromEKlaim(ctx, r.pool, res, enableIDRG)
+}
+
+func updateClaimFromEKlaim(ctx context.Context, executor interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, res eklaim.EKlaimGroupingResult, enableIDRG bool) error {
+	idrg := verifiedEKlaimIDRG(res, enableIDRG)
+	coding, err := marshalEKlaimCoding(res.Coding)
+	if err != nil {
+		return err
+	}
+	cols, err := extractEKlaim510xColumns(res, enableIDRG)
+	if err != nil {
+		return err
 	}
 	kodeKoder := truncateRunes(res.KodeKoder, 32)
 	kelompokKasus := truncateRunes(res.KelompokKasus, 120)
@@ -409,11 +443,28 @@ func (r *PostgresRepository) UpdateClaimFromEKlaim(ctx context.Context, res ekla
 			kelompok_kasus = COALESCE(NULLIF($3, ''), kelompok_kasus),
 			ina_cbg_code = COALESCE(NULLIF($4, ''), ina_cbg_code),
 			severity_inacbg = COALESCE(NULLIF($5, ''), severity_inacbg),
-			tarif_inacbg = CASE WHEN $6 > 0 THEN $6 ELSE tarif_inacbg END,
-			tgl_kirim_klaim = COALESCE($7, tgl_kirim_klaim),
+			tarif_inacbg = CASE WHEN $6::bigint > 0 THEN $6::bigint ELSE tarif_inacbg END,
+			tgl_kirim_klaim = CASE WHEN ` + replaceEKlaimSendDateSQL + ` THEN $7 ELSE tgl_kirim_klaim END,
+			sumber_tgl_kirim_klaim = CASE
+				WHEN ` + replaceEKlaimSendDateSQL + ` THEN NULLIF($11::text, '')
+				ELSE sumber_tgl_kirim_klaim
+			END,
 			idrg_code = COALESCE(NULLIF($8::varchar, ''), idrg_code),
-			severity_idrg = COALESCE(NULLIF($9::varchar, ''), severity_idrg),
-			tarif_idrg_simulasi = CASE WHEN COALESCE($10, 0) > 0 THEN $10 ELSE tarif_idrg_simulasi END,
+			severity_idrg = CASE WHEN $8 <> '' THEN NULLIF($9::varchar, '') ELSE severity_idrg END,
+			tarif_idrg_simulasi = CASE WHEN $8 <> '' THEN $10::bigint ELSE tarif_idrg_simulasi END,
+			idrg_eklaim_synced_at = CASE WHEN $8 <> '' THEN NOW() ELSE idrg_eklaim_synced_at END,
+			eklaim_coding = eklaim_coding || COALESCE($12::jsonb, '{}'::jsonb),
+			eklaim_coding_read_at = CASE WHEN $12::jsonb IS NOT NULL THEN NOW() ELSE eklaim_coding_read_at END,
+			idrg_cost_weight = COALESCE($13::numeric, idrg_cost_weight),
+			idrg_kris_cost_weight = COALESCE($14::numeric, idrg_kris_cost_weight),
+			idrg_total_cost_weight = COALESCE($15::numeric, idrg_total_cost_weight),
+			idrg_topup_total_tarif = COALESCE($16::bigint, idrg_topup_total_tarif),
+			idrg_ungroupable_code = CASE
+				WHEN $17::varchar IS NOT NULL THEN $17::varchar
+				WHEN $18::boolean THEN NULL
+				ELSE idrg_ungroupable_code
+			END,
+			eklaim_audit_flags = COALESCE($19::jsonb, eklaim_audit_flags),
 			status_klaim = CASE
 				WHEN $7 IS NOT NULL AND status_klaim = 'BELUM_KIRIM' THEN 'TERKIRIM'
 				ELSE status_klaim
@@ -422,10 +473,12 @@ func (r *PostgresRepository) UpdateClaimFromEKlaim(ctx context.Context, res ekla
 			updated_at = NOW()
 		WHERE no_sep = $1
 	`
-	_, err := r.pool.Exec(ctx, q,
+	_, err = executor.Exec(ctx, q,
 		res.NoSEP, kodeKoder, kelompokKasus, inaCBGCode,
 		severityINACBG, res.TarifINACBG, res.TglKirimKlaim,
-		idrgCode, sevIDRG, tarifIDRG,
+		idrg.IDRGCode, idrg.SeverityIDRG, idrg.TarifIDRGSimulasi, res.SendDateSource, coding,
+		cols.CostWeight, cols.KRISCostWeight, cols.TotalCostWeight, cols.TopupTotalTarif,
+		cols.UngroupableCode, cols.ClearUngroupable, cols.AuditFlagsJSON,
 	)
 	return err
 }
@@ -716,22 +769,39 @@ func buildClaimFilterClause(filter DashboardFilter, tahunCol, bulanCol string) (
 func (r *PostgresRepository) QueryDashboardSummary(ctx context.Context, filter DashboardFilter) (metrics.D01Input, []metrics.D02RawRow, error) {
 	where, args := buildClaimFilterClause(filter, "tahun_pulang", "bulan_pulang")
 	q := `
-		SELECT tahun_pulang, bulan_pulang, status_klaim,
+		WITH cohort AS (
+			SELECT c.*, ` + bpjsMonitoringRecordedSQL + ` AS bpjs_recorded,
+			       CASE
+			           WHEN ` + bpjsMonitoringRecordedSQL + ` THEN status_klaim
+			           WHEN ` + eklaimSentToBPJSSQL + ` THEN 'TERKIRIM'
+			           WHEN tgl_kirim_klaim IS NOT NULL OR status_klaim <> 'BELUM_KIRIM'
+			               THEN '` + metrics.StatusUnconfirmedSubmission + `'
+			           ELSE 'BELUM_KIRIM'
+			       END AS summary_status
+			FROM claims c
+		` + where + `
+		)
+		SELECT tahun_pulang, bulan_pulang, summary_status,
 		       COUNT(*)::BIGINT,
 		       COALESCE(SUM(COALESCE(NULLIF(tarif_inacbg, 0), nilai_disetujui)), 0)::BIGINT,
 		       COALESCE(SUM(nilai_diajukan), 0)::BIGINT,
 		       COUNT(nilai_diajukan)::BIGINT,
-		       COALESCE(SUM(nilai_disetujui), 0)::BIGINT,
+		       COALESCE(SUM(nilai_disetujui) FILTER (WHERE bpjs_recorded), 0)::BIGINT,
+		       COUNT(*) FILTER (WHERE summary_status = 'TIDAK_LAYAK'
+		           OR (summary_status = 'LAYAK' AND nilai_disetujui > 0))::BIGINT,
+		       COUNT(*) FILTER (WHERE tgl_kirim_klaim IS NOT NULL AND sumber_tgl_kirim_klaim IS NULL)::BIGINT,
+		       COUNT(*) FILTER (WHERE summary_status = 'PENDING' AND NOT EXISTS (
+		           SELECT 1 FROM claim_pendings p WHERE p.no_sep = c.no_sep
+		       ))::BIGINT,
 		       COUNT(*) FILTER (WHERE status_klaim = 'PENDING' OR pernah_pending_bpjs OR EXISTS (
 		           SELECT 1 FROM claim_pendings p WHERE p.no_sep = c.no_sep AND p.tgl_umpan_balik <= CURRENT_DATE
 		       ))::BIGINT,
 		       COUNT(*) FILTER (WHERE jenis_rawat = 'RI')::BIGINT,
 		       COUNT(*) FILTER (WHERE jenis_rawat = 'RI' AND is_resume_24_jam IS NOT NULL)::BIGINT,
 		       COUNT(*) FILTER (WHERE jenis_rawat = 'RI' AND is_resume_24_jam IS TRUE)::BIGINT
-		FROM claims c
-	` + where + `
-		GROUP BY tahun_pulang, bulan_pulang, status_klaim
-		ORDER BY tahun_pulang, bulan_pulang, status_klaim
+		FROM cohort c
+		GROUP BY tahun_pulang, bulan_pulang, summary_status
+		ORDER BY tahun_pulang, bulan_pulang, summary_status
 	`
 	rows, err := r.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -743,7 +813,8 @@ func (r *PostgresRepository) QueryDashboardSummary(ctx context.Context, filter D
 	for rows.Next() {
 		var row metrics.D02RawRow
 		if err := rows.Scan(&row.Tahun, &row.Bulan, &row.StatusKlaim, &row.Count, &row.Nominal,
-			&row.SubmittedNominal, &row.SubmittedAmountCount, &row.ApprovedNominal, &row.EverPendingCount,
+			&row.SubmittedNominal, &row.SubmittedAmountCount, &row.ApprovedNominal,
+			&row.FinalVerificationCount, &row.UnknownSendDateSourceCount, &row.PendingWithoutRegister, &row.EverPendingCount,
 			&row.InpatientCount, &row.ResumeEligible, &row.ResumeOnTime); err != nil {
 			return metrics.D01Input{}, nil, err
 		}
@@ -759,7 +830,7 @@ func (r *PostgresRepository) QueryDashboardSummary(ctx context.Context, filter D
 	auditWhere, auditArgs := buildClaimFilterClause(auditFilter, "tahun", "bulan")
 	auditQ := `
 		SELECT COALESCE(SUM(sampel), 0)::BIGINT, COALESCE(SUM(benar), 0)::BIGINT
-		FROM mv_d05_coding_accuracy
+		FROM coding_audits
 	` + auditWhere
 	if err := r.pool.QueryRow(ctx, auditQ, auditArgs...).Scan(&in.AuditSampel, &in.AuditBenar); err != nil {
 		return metrics.D01Input{}, nil, err

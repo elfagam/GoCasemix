@@ -44,12 +44,13 @@ type Config struct {
 	SIMRSMySQLRODSN   string
 
 	// Worker B: E-Klaim Kemenkes
-	EKlaimAdapterMode  string // disabled | mock | live
-	EKlaimPollInterval time.Duration
-	EKlaimBaseURL      string
-	EKlaimSecretKey    string
-	EKLAIMKodeRS       string
-	EKlaimDebugMode    bool
+	EKlaimAdapterMode       string // disabled | mock | live
+	EKlaimPollInterval      time.Duration
+	EKlaimBaseURL           string
+	EKlaimSecretKey         string
+	EKLAIMKodeRS            string
+	EKlaimDebugMode         bool
+	EnableEKlaimClaimStatus bool
 
 	// Worker C: V-Klaim BPJS Kesehatan
 	VKlaimAdapterMode  string // mock | live
@@ -182,12 +183,13 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		SIMRSAPIToken:     getStr("SIMRS_API_TOKEN", ""),
 		SIMRSMySQLRODSN:   simrsMySQLDSN,
 
-		EKlaimAdapterMode:  strings.ToLower(getStr("EKLAIM_ADAPTER_MODE", "mock")),
-		EKlaimPollInterval: getDur("EKLAIM_POLL_INTERVAL", 30*time.Minute),
-		EKlaimBaseURL:      strings.TrimRight(getStrAlias("EKLAIM_BASE_URL", "EKLAIM_WS_URL", getStr("INACBG_BASE_URL", "")), "/"),
-		EKlaimSecretKey:    getStrAlias("EKLAIM_SECRET_KEY", "EKLAIM_ENCRYPTION_KEY", getStr("INACBG_KEY", "")),
-		EKLAIMKodeRS:       getStr("EKLAIM_KODE_RS", ""),
-		EKlaimDebugMode:    getBool("EKLAIM_DEBUG_MODE", false),
+		EKlaimAdapterMode:       strings.ToLower(getStr("EKLAIM_ADAPTER_MODE", "mock")),
+		EKlaimPollInterval:      getDur("EKLAIM_POLL_INTERVAL", 30*time.Minute),
+		EKlaimBaseURL:           strings.TrimRight(getStrAlias("EKLAIM_BASE_URL", "EKLAIM_WS_URL", getStr("INACBG_BASE_URL", "")), "/"),
+		EKlaimSecretKey:         getStrAlias("EKLAIM_SECRET_KEY", "EKLAIM_ENCRYPTION_KEY", getStr("INACBG_KEY", "")),
+		EKLAIMKodeRS:            getStr("EKLAIM_KODE_RS", ""),
+		EKlaimDebugMode:         getBool("EKLAIM_DEBUG_MODE", false),
+		EnableEKlaimClaimStatus: getBool("ENABLE_EKLAIM_CLAIM_STATUS", false),
 
 		VKlaimAdapterMode:  strings.ToLower(getStr("VKLAIM_ADAPTER_MODE", "mock")),
 		VKlaimPollInterval: getDur("VKLAIM_POLL_INTERVAL", 60*time.Minute),

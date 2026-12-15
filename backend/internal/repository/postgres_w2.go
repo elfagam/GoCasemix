@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/rsas/gocasemix/backend/internal/metrics"
+	"github.com/rsas/gocasemix/backend/internal/worker/eklaim"
 )
 
 func (r *PostgresRepository) ListPublicHolidays(ctx context.Context) ([]time.Time, error) {
@@ -60,22 +61,56 @@ func (r *PostgresRepository) LookupClaimBySEP(ctx context.Context, noSEP string)
 	return &rec, nil
 }
 
+func (r *PostgresRepository) SearchOperationalClaims(ctx context.Context, noSEP, smfScope string) ([]OperationalClaimOption, error) {
+	const q = `
+		SELECT c.no_sep, c.smf_code, c.jenis_rawat, to_char(c.tgl_pulang, 'YYYY-MM-DD'), c.kode_dpjp, ri.id
+		FROM claims c
+		LEFT JOIN ri_document_checklists ri ON ri.no_sep = c.no_sep AND c.jenis_rawat = 'RI'
+		WHERE ($2 = '' OR c.smf_code = $2)
+		  AND (starts_with(c.no_sep, $1) OR starts_with(c.no_sep, upper($1))
+		       OR ($3 AND right(c.no_sep, length($1)) = $1))
+		ORDER BY (c.no_sep = $1) DESC, (c.no_sep = upper($1)) DESC, ($3 AND right(c.no_sep, length($1)) = $1) DESC,
+		         c.tgl_pulang DESC, c.no_sep
+		LIMIT 15
+	`
+	rows, err := r.pool.Query(ctx, q, noSEP, smfScope, isSEPSuffix(noSEP))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]OperationalClaimOption, 0)
+	for rows.Next() {
+		var item OperationalClaimOption
+		if err := rows.Scan(&item.NoSEP, &item.SMFCode, &item.JenisRawat, &item.TglPulang, &item.KodeDPJP, &item.RIChecklistID); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (r *PostgresRepository) SearchPendingClaims(ctx context.Context, filter DashboardFilter, noSEP string) ([]PendingClaimOption, error) {
 	const q = `
-		SELECT no_sep, to_char(tgl_pulang, 'YYYY-MM-DD'), jenis_rawat, smf_code, status_klaim, nilai_diajukan
-		FROM claims
-		WHERE ($2 = '' OR smf_code = $2) AND (
-		    no_sep = NULLIF($1, '') OR (status_klaim = 'PENDING' AND (
-		        ($1 <> '' AND starts_with(no_sep, $1)) OR
-		        ($1 = '' AND tahun_pulang = $3 AND ($4::int IS NULL OR bulan_pulang = $4)
-		            AND ($5 = '' OR jenis_rawat = $5)
-		            AND NOT EXISTS (SELECT 1 FROM claim_pendings p WHERE p.no_sep = claims.no_sep))
-		    ))
+		SELECT c.no_sep, to_char(c.tgl_pulang, 'YYYY-MM-DD'), c.jenis_rawat, c.smf_code, c.status_klaim, c.nilai_diajukan,
+		       EXISTS (SELECT 1 FROM claim_pendings p WHERE p.no_sep = c.no_sep)
+		FROM claims c
+		WHERE ($2 = '' OR c.smf_code = $2) AND (
+		    c.no_sep IN (NULLIF($1, ''), NULLIF(upper($1), '')) OR (
+		        c.status_klaim = 'PENDING' AND c.tahun_pulang = $3
+		        AND ($4::int IS NULL OR c.bulan_pulang = $4) AND ($5 = '' OR c.jenis_rawat = $5)
+		        AND (
+		            ($1 = '' AND NOT EXISTS (SELECT 1 FROM claim_pendings p WHERE p.no_sep = c.no_sep)) OR
+		            ($1 <> '' AND (starts_with(c.no_sep, $1) OR starts_with(c.no_sep, upper($1))
+		                OR ($6 AND right(c.no_sep, length($1)) = $1)))
+		        )
+		    )
 		)
-		ORDER BY (no_sep = $1) DESC, tgl_pulang DESC, no_sep ASC
-		LIMIT $6
+		ORDER BY (c.no_sep = $1) DESC, (c.no_sep = upper($1)) DESC, ($6 AND right(c.no_sep, length($1)) = $1) DESC,
+		         c.tgl_pulang DESC, c.no_sep
+		LIMIT $7
 	`
-	rows, err := r.pool.Query(ctx, q, noSEP, filter.SMFCode, filter.Tahun, filter.Bulan, filter.JenisRawat, PendingClaimSearchLimit)
+	rows, err := r.pool.Query(ctx, q, noSEP, filter.SMFCode, filter.Tahun, filter.Bulan, filter.JenisRawat,
+		isSEPSuffix(noSEP), PendingClaimSearchLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +118,7 @@ func (r *PostgresRepository) SearchPendingClaims(ctx context.Context, filter Das
 	items := make([]PendingClaimOption, 0, PendingClaimSearchLimit)
 	for rows.Next() {
 		var item PendingClaimOption
-		if err := rows.Scan(&item.NoSEP, &item.TglPulang, &item.JenisRawat, &item.SMFCode, &item.StatusKlaim, &item.NilaiDiajukan); err != nil {
+		if err := rows.Scan(&item.NoSEP, &item.TglPulang, &item.JenisRawat, &item.SMFCode, &item.StatusKlaim, &item.NilaiDiajukan, &item.HasRegister); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
@@ -240,7 +275,7 @@ func (r *PostgresRepository) QueryD05Rows(ctx context.Context, filter DashboardF
 		       COALESCE(SUM(sampel), 0)::BIGINT,
 		       COALESCE(SUM(benar), 0)::BIGINT,
 		       COALESCE(SUM(salah_berdampak_tarif), 0)::BIGINT
-		FROM mv_d05_coding_accuracy
+		FROM v_coding_audit_register
 	` + where + `
 		GROUP BY kode_koder, smf_code
 	`
@@ -263,57 +298,34 @@ func (r *PostgresRepository) QueryD05Rows(ctx context.Context, filter DashboardF
 
 func (r *PostgresRepository) QueryD06D07Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D06RowInput, []metrics.D07RowInput, error) {
 	where, args := buildClaimFilterClause(filter, "tahun_pulang", "bulan_pulang")
-
-	q6 := `
-		SELECT smf_code,
-		       COALESCE(SUM(jumlah_sep), 0)::BIGINT,
-		       COALESCE(SUM(jumlah_idrg_terisi), 0)::BIGINT,
-		       COALESCE(SUM(sum_tarif_inacbg_paralel), 0)::BIGINT,
-		       COALESCE(SUM(sum_tarif_idrg), 0)::BIGINT
-		FROM mv_d06_d07_idrg_severity
-	` + where + `
-		GROUP BY smf_code
-	`
-	r6, err := r.pool.Query(ctx, q6, args...)
+	const validTarifPair = "WHERE tarif_inacbg > 0 AND tarif_idrg > 0"
+	q := `
+		SELECT smf_code, COALESCE(severity_inacbg, ''), COALESCE(severity_idrg, ''),
+		       COUNT(*), COUNT(*) FILTER (` + validTarifPair + `),
+		       COALESCE(SUM(tarif_inacbg) FILTER (` + validTarifPair + `), 0)::BIGINT,
+		       COALESCE(SUM(tarif_idrg) FILTER (` + validTarifPair + `), 0)::BIGINT
+		FROM v_idrg_parallel_comparisons
+	` + where + ` GROUP BY smf_code, severity_inacbg, severity_idrg`
+	rows, err := r.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer r6.Close()
+	defer rows.Close()
 
 	var d06 []metrics.D06RowInput
-	for r6.Next() {
-		var row metrics.D06RowInput
-		if err := r6.Scan(&row.SMFCode, &row.TotalSEP, &row.ParalelCount, &row.SumTarifINACBGParalel, &row.SumTarifIDRGSimulasi); err != nil {
-			return nil, nil, err
-		}
-		d06 = append(d06, row)
-	}
-	if err := r6.Err(); err != nil {
-		return nil, nil, err
-	}
-
-	q7 := `
-		SELECT severity_inacbg_key, severity_idrg_key,
-		       COALESCE(SUM(jumlah_sep), 0)::BIGINT
-		FROM mv_d06_d07_idrg_severity
-	` + where + `
-		GROUP BY severity_inacbg_key, severity_idrg_key
-	`
-	r7, err := r.pool.Query(ctx, q7, args...)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer r7.Close()
-
 	var d07 []metrics.D07RowInput
-	for r7.Next() {
-		var row metrics.D07RowInput
-		if err := r7.Scan(&row.SeverityINACBG, &row.SeverityIDRG, &row.Count); err != nil {
+	for rows.Next() {
+		var tarif metrics.D06RowInput
+		var severity metrics.D07RowInput
+		if err := rows.Scan(&tarif.SMFCode, &severity.SeverityINACBG, &severity.SeverityIDRG,
+			&tarif.TotalSEP, &tarif.ParalelCount, &tarif.SumTarifINACBGParalel, &tarif.SumTarifIDRGSimulasi); err != nil {
 			return nil, nil, err
 		}
-		d07 = append(d07, row)
+		severity.Count = tarif.TotalSEP
+		d06 = append(d06, tarif)
+		d07 = append(d07, severity)
 	}
-	return d06, d07, r7.Err()
+	return d06, d07, rows.Err()
 }
 
 // dpjpPeriodPredicate also feeds the operational register so it marks carry-over cases consistently.
@@ -645,6 +657,12 @@ func unmarshalOpsiJawaban(raw []byte) ([]string, error) {
 	return out, nil
 }
 
+const dpjpVerificationProjection = `parent_query_id,
+	(SELECT child.id FROM dpjp_queries child WHERE child.parent_query_id = dpjp_queries.id) AS follow_up_query_id,
+	COALESCE((SELECT c.jenis_rawat FROM claims c WHERE c.no_sep = dpjp_queries.no_sep), '') AS jenis_rawat,
+	(SELECT jsonb_build_object('id', v.id, 'hasil', v.outcome, 'waktu_verifikasi', v.verified_at)
+	 FROM dpjp_query_verifications v WHERE v.id = dpjp_queries.last_verification_id) AS latest_verification`
+
 func (r *PostgresRepository) ListDPJPQueries(ctx context.Context, filter OperationalFilter, slaHours int) ([]DPJPQueryRecord, error) {
 	var conds []string
 	var args []any
@@ -665,9 +683,10 @@ func (r *PostgresRepository) ListDPJPQueries(ctx context.Context, filter Operati
 	q := `
 		SELECT id, no_sep, waktu_query, smf_code, kode_dpjp, isu,
 		       format_query, fakta_klinis, opsi_jawaban, jawaban_dpjp, etika_netral_confirmed,
-		       waktu_jawab, kode_berubah, durasi_jam::float8, created_by, created_at, updated_at, NOT ` + period + `
+		       waktu_jawab, kode_berubah, durasi_jam::float8, created_by, created_at, updated_at, dpjp_user_id, dpjp_khanza_code, dpjp_assigned_at, dpjp_sent_at, dpjp_opened_at, dpjp_response,
+		       ` + dpjpVerificationProjection + `, NOT ` + period + `
 		FROM dpjp_queries
-	` + where + ` ORDER BY id DESC`
+	` + where + ` ORDER BY dpjp_queries.id DESC`
 	rows, err := r.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -681,7 +700,8 @@ func (r *PostgresRepository) ListDPJPQueries(ctx context.Context, filter Operati
 		if err := rows.Scan(
 			&rec.ID, &rec.NoSEP, &rec.WaktuQuery, &rec.SMFCode, &rec.KodeDPJP, &rec.Isu,
 			&rec.FormatQuery, &rec.FaktaKlinis, &opsiRaw, &rec.JawabanDPJP, &rec.EtikaNetralConfirmed,
-			&rec.WaktuJawab, &rec.KodeBerubah, &rec.DurasiJam, &rec.CreatedBy, &rec.CreatedAt, &rec.UpdatedAt, &rec.OutsidePeriod,
+			&rec.WaktuJawab, &rec.KodeBerubah, &rec.DurasiJam, &rec.CreatedBy, &rec.CreatedAt, &rec.UpdatedAt, &rec.DPJPUserID, &rec.DPJPKhanzaCode, &rec.DPJPAssignedAt, &rec.DPJPSentAt, &rec.DPJPOpenedAt, &rec.DPJPResponse,
+			&rec.ParentQueryID, &rec.FollowUpQueryID, &rec.JenisRawat, &rec.LatestVerification, &rec.OutsidePeriod,
 		); err != nil {
 			return nil, err
 		}
@@ -699,7 +719,9 @@ func (r *PostgresRepository) GetDPJPQueryByID(ctx context.Context, id int64, sla
 	const q = `
 		SELECT id, no_sep, waktu_query, smf_code, kode_dpjp, isu,
 		       format_query, fakta_klinis, opsi_jawaban, jawaban_dpjp, etika_netral_confirmed,
-		       waktu_jawab, kode_berubah, durasi_jam::float8, created_by, created_at, updated_at
+		       waktu_jawab, kode_berubah, durasi_jam::float8, created_by, created_at, updated_at,
+		       dpjp_user_id, dpjp_khanza_code, dpjp_assigned_at, dpjp_sent_at, dpjp_opened_at, dpjp_response,
+		       ` + dpjpVerificationProjection + `
 		FROM dpjp_queries
 		WHERE id = $1
 	`
@@ -708,7 +730,8 @@ func (r *PostgresRepository) GetDPJPQueryByID(ctx context.Context, id int64, sla
 	err := r.pool.QueryRow(ctx, q, id).Scan(
 		&rec.ID, &rec.NoSEP, &rec.WaktuQuery, &rec.SMFCode, &rec.KodeDPJP, &rec.Isu,
 		&rec.FormatQuery, &rec.FaktaKlinis, &opsiRaw, &rec.JawabanDPJP, &rec.EtikaNetralConfirmed,
-		&rec.WaktuJawab, &rec.KodeBerubah, &rec.DurasiJam, &rec.CreatedBy, &rec.CreatedAt, &rec.UpdatedAt,
+		&rec.WaktuJawab, &rec.KodeBerubah, &rec.DurasiJam, &rec.CreatedBy, &rec.CreatedAt, &rec.UpdatedAt, &rec.DPJPUserID, &rec.DPJPKhanzaCode, &rec.DPJPAssignedAt, &rec.DPJPSentAt, &rec.DPJPOpenedAt, &rec.DPJPResponse,
+		&rec.ParentQueryID, &rec.FollowUpQueryID, &rec.JenisRawat, &rec.LatestVerification,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -730,9 +753,9 @@ func (r *PostgresRepository) CreateDPJPQuery(ctx context.Context, rec DPJPQueryR
 		INSERT INTO dpjp_queries (
 			no_sep, waktu_query, smf_code, kode_dpjp, isu,
 			format_query, fakta_klinis, opsi_jawaban, jawaban_dpjp, etika_netral_confirmed,
-			waktu_jawab, kode_berubah, created_by
+			waktu_jawab, kode_berubah, created_by, parent_query_id
 		)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 		RETURNING id, durasi_jam::float8, created_at, updated_at
 	`
 	if rec.WaktuQuery.IsZero() {
@@ -742,11 +765,44 @@ func (r *PostgresRepository) CreateDPJPQuery(ctx context.Context, rec DPJPQueryR
 	if err != nil {
 		return DPJPQueryRecord{}, err
 	}
-	err = r.pool.QueryRow(ctx, q,
-		rec.NoSEP, rec.WaktuQuery, rec.SMFCode, rec.KodeDPJP, rec.Isu,
-		rec.FormatQuery, rec.FaktaKlinis, opsiRaw, rec.JawabanDPJP, rec.EtikaNetralConfirmed,
-		rec.WaktuJawab, rec.KodeBerubah, rec.CreatedBy,
-	).Scan(&rec.ID, &rec.DurasiJam, &rec.CreatedAt, &rec.UpdatedAt)
+	insert := func(db interface {
+		QueryRow(context.Context, string, ...any) pgx.Row
+	}) error {
+		return db.QueryRow(ctx, q,
+			rec.NoSEP, rec.WaktuQuery, rec.SMFCode, rec.KodeDPJP, rec.Isu,
+			rec.FormatQuery, rec.FaktaKlinis, opsiRaw, rec.JawabanDPJP, rec.EtikaNetralConfirmed,
+			rec.WaktuJawab, rec.KodeBerubah, rec.CreatedBy, rec.ParentQueryID,
+		).Scan(&rec.ID, &rec.DurasiJam, &rec.CreatedAt, &rec.UpdatedAt)
+	}
+	if rec.ParentQueryID == nil {
+		err = insert(r.pool)
+	} else {
+		err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+			var outcome *string
+			err := tx.QueryRow(ctx, `SELECT v.outcome
+				FROM dpjp_queries p LEFT JOIN dpjp_query_verifications v ON v.id = p.last_verification_id
+				WHERE p.id = $1 AND p.no_sep = $2 AND p.smf_code = $3 FOR UPDATE OF p`,
+				*rec.ParentQueryID, rec.NoSEP, rec.SMFCode).Scan(&outcome)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+			if outcome == nil || *outcome != DPJPReviewClarification {
+				return ErrInvalidState
+			}
+			var hasChild bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM dpjp_queries WHERE parent_query_id = $1)`,
+				*rec.ParentQueryID).Scan(&hasChild); err != nil {
+				return err
+			}
+			if hasChild {
+				return ErrConflict
+			}
+			return insert(tx)
+		})
+	}
 	if err != nil {
 		return DPJPQueryRecord{}, err
 	}
@@ -756,17 +812,17 @@ func (r *PostgresRepository) CreateDPJPQuery(ctx context.Context, rec DPJPQueryR
 func (r *PostgresRepository) UpdateDPJPQuery(ctx context.Context, rec DPJPQueryRecord, slaHours int) (DPJPQueryRecord, error) {
 	const q = `
 		UPDATE dpjp_queries SET
-			waktu_jawab = $2,
+			waktu_jawab = CASE WHEN dpjp_user_id IS NULL AND last_verification_id IS NULL THEN $2 ELSE waktu_jawab END,
 			kode_berubah = $3,
-			isu = $4,
-			format_query = $5,
-			fakta_klinis = $6,
-			opsi_jawaban = $7,
-			jawaban_dpjp = $8,
-			etika_netral_confirmed = $9,
+			isu = CASE WHEN dpjp_opened_at IS NULL AND last_verification_id IS NULL THEN $4 ELSE isu END,
+			format_query = CASE WHEN dpjp_opened_at IS NULL AND last_verification_id IS NULL THEN $5 ELSE format_query END,
+			fakta_klinis = CASE WHEN dpjp_opened_at IS NULL AND last_verification_id IS NULL THEN $6 ELSE fakta_klinis END,
+			opsi_jawaban = CASE WHEN dpjp_opened_at IS NULL AND last_verification_id IS NULL THEN $7 ELSE opsi_jawaban END,
+			jawaban_dpjp = CASE WHEN dpjp_user_id IS NULL AND last_verification_id IS NULL THEN $8 ELSE jawaban_dpjp END,
+			etika_netral_confirmed = CASE WHEN dpjp_opened_at IS NULL AND last_verification_id IS NULL THEN $9 ELSE etika_netral_confirmed END,
 			updated_at = NOW()
 		WHERE id = $1
-		RETURNING durasi_jam::float8, updated_at
+		RETURNING durasi_jam::float8, updated_at, waktu_jawab, jawaban_dpjp, dpjp_user_id, dpjp_khanza_code, dpjp_assigned_at, dpjp_sent_at, dpjp_opened_at, dpjp_response
 	`
 	opsiRaw, err := marshalOpsiJawaban(rec.OpsiJawaban)
 	if err != nil {
@@ -775,7 +831,7 @@ func (r *PostgresRepository) UpdateDPJPQuery(ctx context.Context, rec DPJPQueryR
 	err = r.pool.QueryRow(ctx, q,
 		rec.ID, rec.WaktuJawab, rec.KodeBerubah, rec.Isu,
 		rec.FormatQuery, rec.FaktaKlinis, opsiRaw, rec.JawabanDPJP, rec.EtikaNetralConfirmed,
-	).Scan(&rec.DurasiJam, &rec.UpdatedAt)
+	).Scan(&rec.DurasiJam, &rec.UpdatedAt, &rec.WaktuJawab, &rec.JawabanDPJP, &rec.DPJPUserID, &rec.DPJPKhanzaCode, &rec.DPJPAssignedAt, &rec.DPJPSentAt, &rec.DPJPOpenedAt, &rec.DPJPResponse)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DPJPQueryRecord{}, ErrNotFound
 	}
@@ -810,9 +866,9 @@ func (r *PostgresRepository) ListCodingAudits(ctx context.Context, filter Operat
 	}
 	q := `
 		SELECT id, tahun, bulan, kode_koder, smf_code, sampel, benar, salah_berdampak_tarif,
-		       COALESCE(kesalahan_utama, ''), audited_by, created_at, updated_at
-		FROM coding_audits
-	` + where + ` ORDER BY id DESC`
+		       COALESCE(kesalahan_utama, ''), audited_by, created_at, updated_at, sumber, dampak_belum_dinilai
+		FROM v_coding_audit_register
+	` + where + ` ORDER BY updated_at DESC, id DESC`
 	rows, err := r.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -825,7 +881,7 @@ func (r *PostgresRepository) ListCodingAudits(ctx context.Context, filter Operat
 		if err := rows.Scan(
 			&rec.ID, &rec.Tahun, &rec.Bulan, &rec.KodeKoder, &rec.SMFCode,
 			&rec.Sampel, &rec.Benar, &rec.SalahBerdampakTarif,
-			&rec.KesalahanUtama, &rec.AuditedBy, &rec.CreatedAt, &rec.UpdatedAt,
+			&rec.KesalahanUtama, &rec.AuditedBy, &rec.CreatedAt, &rec.UpdatedAt, &rec.Source, &rec.DampakBelumDinilai,
 		); err != nil {
 			return nil, err
 		}
@@ -848,34 +904,66 @@ func (r *PostgresRepository) CreateCodingAudit(ctx context.Context, rec CodingAu
 			updated_at = NOW()
 		RETURNING id, created_at, updated_at
 	`
-	err := r.pool.QueryRow(ctx, q,
-		rec.Tahun, rec.Bulan, rec.KodeKoder, rec.SMFCode,
-		rec.Sampel, rec.Benar, rec.SalahBerdampakTarif, rec.KesalahanUtama, rec.AuditedBy,
-	).Scan(&rec.ID, &rec.CreatedAt, &rec.UpdatedAt)
+	rec.Source = "MANUAL"
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if err := lockCodingAuditWrites(ctx, tx); err != nil {
+			return err
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(
+			SELECT 1 FROM coding_audit_cases WHERE (tahun,bulan,kode_koder,smf_code)=($1,$2,upper($3),$4)
+				AND hasil<>'DRAFT' AND tujuan='RUTIN_MANUAL'
+			UNION ALL
+			SELECT 1 FROM v_coding_audit_sample_members WHERE (tahun,bulan,kode_koder,smf_code)=($1,$2,upper($3),$4)
+		)`,
+			rec.Tahun, rec.Bulan, rec.KodeKoder, rec.SMFCode).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return ErrCodingAuditMixedSource
+		}
+
+		var existingKoder string
+		err := tx.QueryRow(ctx, `SELECT kode_koder FROM coding_audits
+			WHERE tahun=$1 AND bulan=$2 AND upper(kode_koder)=upper($3) AND smf_code=$4
+			ORDER BY (kode_koder=$3) DESC,id LIMIT 1`, rec.Tahun, rec.Bulan, rec.KodeKoder, rec.SMFCode).Scan(&existingKoder)
+		if err == nil {
+			rec.KodeKoder = existingKoder
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+
+		return tx.QueryRow(ctx, q,
+			rec.Tahun, rec.Bulan, rec.KodeKoder, rec.SMFCode,
+			rec.Sampel, rec.Benar, rec.SalahBerdampakTarif, rec.KesalahanUtama, rec.AuditedBy,
+		).Scan(&rec.ID, &rec.CreatedAt, &rec.UpdatedAt)
+	})
 	return rec, err
 }
 
-func (r *PostgresRepository) ListIDRGParallelCases(ctx context.Context, filter OperationalFilter) ([]IDRGParallelRecord, error) {
-	var conds []string
-	var args []any
-	idx := 1
-	if filter.SMFCode != "" {
-		conds = append(conds, fmt.Sprintf("c.smf_code = $%d", idx))
-		args = append(args, filter.SMFCode)
-		idx++
-	}
-	if filter.NoSEP != "" {
-		conds = append(conds, fmt.Sprintf("ip.no_sep = $%d", idx))
-		args = append(args, filter.NoSEP)
-		idx++
-	}
-	where := ""
-	if len(conds) > 0 {
-		where = " WHERE " + strings.Join(conds, " AND ")
+const idrgParallelBaselineSQL = `c.no_sep, c.smf_code, c.jenis_rawat, to_char(c.tgl_pulang, 'YYYY-MM-DD'),
+	COALESCE(c.ina_cbg_code, ''),
+	CASE WHEN COALESCE(c.eklaim_coding #>> '{ina_cbg,state}', '') = 'UNGROUPABLE'
+		OR COALESCE(c.ina_cbg_code, '') LIKE 'X%' THEN '' ELSE COALESCE(c.severity_inacbg, '') END,
+	CASE WHEN COALESCE(c.eklaim_coding #>> '{ina_cbg,state}', '') = 'UNGROUPABLE'
+		OR COALESCE(c.ina_cbg_code, '') LIKE 'X%' THEN 0 ELSE c.tarif_inacbg END`
+
+func (b *IDRGParallelBaseline) scanFields() []any {
+	return []any{&b.NoSEP, &b.SMFCode, &b.JenisRawat, &b.TglPulang, &b.INACBGCode, &b.SeverityINACBG, &b.TarifINACBG}
+}
+
+func (r *PostgresRepository) ListIDRGParallelCases(ctx context.Context, filter DashboardFilter, noSEP string) ([]IDRGParallelRecord, error) {
+	where, args := buildClaimFilterClause(filter, "tahun_pulang", "bulan_pulang")
+	if noSEP != "" {
+		if where == "" {
+			where = " WHERE TRUE"
+		}
+		args = append(args, noSEP)
+		where += fmt.Sprintf(" AND c.no_sep = $%d", len(args))
 	}
 	q := `
-		SELECT ip.id, ip.no_sep, c.smf_code, COALESCE(c.ina_cbg_code, ''), COALESCE(c.severity_inacbg, ''),
-		       c.tarif_inacbg, ip.idrg_code, ip.severity_idrg, ip.tarif_idrg_simulasi,
+		SELECT ` + idrgParallelBaselineSQL + `, ip.id, COALESCE(ip.idrg_code, ''),
+		       COALESCE(ip.severity_idrg, ''), ip.tarif_idrg_simulasi, ip.status,
 		       ip.penyebab_beda, COALESCE(ip.catatan, ''), ip.coded_by, ip.created_at, ip.updated_at
 		FROM idrg_parallel_cases ip
 		JOIN claims c ON c.no_sep = ip.no_sep
@@ -886,24 +974,57 @@ func (r *PostgresRepository) ListIDRGParallelCases(ctx context.Context, filter O
 	}
 	defer rows.Close()
 
-	var out []IDRGParallelRecord
+	out := make([]IDRGParallelRecord, 0)
 	for rows.Next() {
 		var rec IDRGParallelRecord
-		if err := rows.Scan(
-			&rec.ID, &rec.NoSEP, &rec.SMFCode, &rec.INACBGCode, &rec.SeverityINACBG,
-			&rec.TarifINACBG, &rec.IDRGCode, &rec.SeverityIDRG, &rec.TarifIDRGSimulasi,
-			&rec.PenyebabBeda, &rec.Catatan, &rec.CodedBy, &rec.CreatedAt, &rec.UpdatedAt,
-		); err != nil {
+		fields := append(rec.scanFields(), &rec.ID, &rec.IDRGCode, &rec.SeverityIDRG,
+			&rec.TarifIDRGSimulasi, &rec.Status, &rec.PenyebabBeda, &rec.Catatan,
+			&rec.CodedBy, &rec.CreatedAt, &rec.UpdatedAt)
+		if err := rows.Scan(fields...); err != nil {
 			return nil, err
 		}
-		rec.SelisihTarif = rec.TarifIDRGSimulasi - rec.TarifINACBG
-		rec.IsSeverityDrop = metrics.IsSeverityDrop(rec.SeverityINACBG, rec.SeverityIDRG)
+		rec.setComparisons()
 		out = append(out, rec)
 	}
 	return out, rows.Err()
 }
 
-func (r *PostgresRepository) UpsertIDRGParallelCase(ctx context.Context, rec IDRGParallelRecord) (IDRGParallelRecord, error) {
+func (r *PostgresRepository) GetIDRGParallelDetail(ctx context.Context, noSEP, smfScope string) (IDRGParallelDetail, error) {
+	var detail IDRGParallelDetail
+	var result IDRGEKlaimGrouping
+	var syncedAt, readAt *time.Time
+	var coding EKlaimCodingDetail
+	q := `SELECT ` + idrgParallelBaselineSQL + `, COALESCE(c.idrg_code, ''),
+	             COALESCE(c.severity_idrg, ''), c.tarif_idrg_simulasi, c.idrg_eklaim_synced_at, c.eklaim_coding, c.eklaim_coding_read_at
+	      FROM claims c WHERE c.no_sep = $1 AND ($2 = '' OR c.smf_code = $2)`
+	err := r.pool.QueryRow(ctx, q, noSEP, smfScope).Scan(append(detail.scanFields(),
+		&result.IDRGCode, &result.SeverityIDRG, &result.TarifIDRGSimulasi, &syncedAt, &coding.ClaimCoding, &readAt)...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return IDRGParallelDetail{}, ErrNotFound
+	}
+	if err != nil {
+		return IDRGParallelDetail{}, err
+	}
+	if readAt != nil {
+		coding.ReadAt = *readAt
+		detail.Coding = &coding
+	}
+	if syncedAt != nil && !coding.IDRG.Ungroupable() && !eklaim.InvalidIDRGCode(result.IDRGCode) {
+		result.SyncedAt = *syncedAt
+		detail.EKlaim = &result
+	}
+	populateIDRGParallel510x(&detail, nil)
+	records, err := r.ListIDRGParallelCases(ctx, DashboardFilter{SMFCode: smfScope}, noSEP)
+	if err != nil {
+		return IDRGParallelDetail{}, err
+	}
+	if len(records) > 0 {
+		detail.Record = &records[0]
+	}
+	return detail, nil
+}
+
+func (r *PostgresRepository) UpsertIDRGParallelCase(ctx context.Context, rec IDRGParallelRecord, smfScope string) (IDRGParallelRecord, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return IDRGParallelRecord{}, err
@@ -911,52 +1032,42 @@ func (r *PostgresRepository) UpsertIDRGParallelCase(ctx context.Context, rec IDR
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	err = tx.QueryRow(ctx, `
-		SELECT smf_code, COALESCE(ina_cbg_code, ''), COALESCE(severity_inacbg, ''), tarif_inacbg
-		FROM claims WHERE no_sep = $1
-	`, rec.NoSEP).Scan(&rec.SMFCode, &rec.INACBGCode, &rec.SeverityINACBG, &rec.TarifINACBG)
+		SELECT `+idrgParallelBaselineSQL+`
+		FROM claims c WHERE c.no_sep = $1 AND ($2 = '' OR c.smf_code = $2)
+		FOR SHARE
+	`, rec.NoSEP, smfScope).Scan(rec.scanFields()...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return IDRGParallelRecord{}, ErrNotFound
 	}
 	if err != nil {
 		return IDRGParallelRecord{}, err
 	}
+	rec.setComparisons()
+	if rec.Status == IDRGParallelReady && !rec.canCompare() {
+		return IDRGParallelRecord{}, ErrInvalidState
+	}
 
 	err = tx.QueryRow(ctx, `
-		INSERT INTO idrg_parallel_cases (no_sep, idrg_code, severity_idrg, tarif_idrg_simulasi, penyebab_beda, catatan, coded_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)
+		INSERT INTO idrg_parallel_cases
+		    (no_sep, idrg_code, severity_idrg, tarif_idrg_simulasi, status, penyebab_beda, catatan, coded_by)
+		VALUES ($1,NULLIF($2,''),NULLIF($3,''),$4,$5,$6,$7,$8)
 		ON CONFLICT (no_sep) DO UPDATE SET
 			idrg_code = EXCLUDED.idrg_code,
 			severity_idrg = EXCLUDED.severity_idrg,
 			tarif_idrg_simulasi = EXCLUDED.tarif_idrg_simulasi,
+			status = EXCLUDED.status,
 			penyebab_beda = EXCLUDED.penyebab_beda,
 			catatan = EXCLUDED.catatan,
 			coded_by = EXCLUDED.coded_by,
 			updated_at = NOW()
 		RETURNING id, created_at, updated_at
-	`, rec.NoSEP, rec.IDRGCode, rec.SeverityIDRG, rec.TarifIDRGSimulasi, rec.PenyebabBeda, rec.Catatan, rec.CodedBy).Scan(
-		&rec.ID, &rec.CreatedAt, &rec.UpdatedAt,
-	)
+	`, rec.NoSEP, rec.IDRGCode, rec.SeverityIDRG, rec.TarifIDRGSimulasi, rec.Status,
+		rec.PenyebabBeda, rec.Catatan, rec.CodedBy).Scan(&rec.ID, &rec.CreatedAt, &rec.UpdatedAt)
 	if err != nil {
 		return IDRGParallelRecord{}, err
 	}
-
-	_, err = tx.Exec(ctx, `
-		UPDATE claims SET
-			idrg_code = $2,
-			severity_idrg = $3,
-			tarif_idrg_simulasi = $4,
-			updated_at = NOW()
-		WHERE no_sep = $1
-	`, rec.NoSEP, rec.IDRGCode, rec.SeverityIDRG, rec.TarifIDRGSimulasi)
-	if err != nil {
-		return IDRGParallelRecord{}, err
-	}
-
 	if err := tx.Commit(ctx); err != nil {
 		return IDRGParallelRecord{}, err
 	}
-
-	rec.SelisihTarif = rec.TarifIDRGSimulasi - rec.TarifINACBG
-	rec.IsSeverityDrop = metrics.IsSeverityDrop(rec.SeverityINACBG, rec.SeverityIDRG)
 	return rec, nil
 }

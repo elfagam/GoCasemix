@@ -686,3 +686,37 @@ func TestClassifyWSErrorAndHTTPStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveAdapter_GetClaimStatus(t *testing.T) {
+	hexKey := strings.Repeat("0123456789abcdef", 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
+			http.Error(w, "bad content type", http.StatusBadRequest)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		plain, err := crypto.DecryptEKlaim(string(body), hexKey)
+		if err != nil {
+			http.Error(w, "bad crypto", http.StatusUnauthorized)
+			return
+		}
+		var req eklaimWSRequest
+		_ = json.Unmarshal(plain, &req)
+		if req.Metadata.Method != "get_claim_status" {
+			http.Error(w, "unexpected method", http.StatusBadRequest)
+			return
+		}
+		enc, _ := crypto.EncryptEKlaim([]byte(`{"metadata":{"code":200,"message":"Ok"},"response":{"data":{"klaim_status_cd":"final","status":"final"}}}`), hexKey)
+		_, _ = w.Write([]byte(enc))
+	}))
+	defer srv.Close()
+
+	adapter := NewLiveAdapter(srv.URL, hexKey, "7371001", true, srv.Client())
+	st, err := adapter.GetClaimStatus(context.Background(), "1801R0010526V005200")
+	if err != nil {
+		t.Fatalf("GetClaimStatus failed: %v", err)
+	}
+	if st.Status != "final" || st.KlaimStatusCD != "final" || st.NoSEP != "1801R0010526V005200" {
+		t.Fatalf("unexpected GetClaimStatus result: %+v", st)
+	}
+}

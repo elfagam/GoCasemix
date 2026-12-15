@@ -193,7 +193,7 @@ flowchart LR
 **Objective**: Persist key KRIS, top-up summary (`BIGINT`), ungroupable reason code, and non-PII clinical audit flags in PostgreSQL via migration `000023` while preserving `claims.eklaim_coding` JSONB and existing views/API contracts.
 
 #### 3.1 PostgreSQL Migration (`backend/migrations/000023_eklaim_510x_compliance.{up,down}.sql`)
-- [ ] **Up Migration (`000023_eklaim_510x_compliance.up.sql`)** — Additive columns on `claims`:
+- [x] **Up Migration (`000023_eklaim_510x_compliance.up.sql`)** — Additive columns on `claims`:
   ```sql
   BEGIN;
 
@@ -216,18 +216,18 @@ flowchart LR
 
   COMMIT;
   ```
-- [ ] **Down Migration (`000023_eklaim_510x_compliance.down.sql`)**:
+- [x] **Down Migration (`000023_eklaim_510x_compliance.down.sql`)**:
   - Drop both indexes and the 8 additive columns (`DROP COLUMN IF EXISTS ...`) inside a single transaction.
-- [ ] **Trigger & View Compatibility**:
+- [x] **Trigger & View Compatibility**:
   - Verify `preserve_eklaim_grouping_history` trigger (from `000020`) automatically archives the enriched `eklaim_coding -> 'idrg'` (including `kris_cost_weight` & `topup[]`) whenever grouping changes, with zero changes needed to `v_idrg_parallel_comparisons`.
 
 #### 3.2 Repository & API Updates (`backend/internal/repository/`, `backend/internal/handler/`)
-- [ ] **Update `PostgresRepository` & `MemoryRepository`** (`postgres.go`, `memory.go`, `idrg_parallel.go`):
+- [x] **Update `PostgresRepository` & `MemoryRepository`** (`postgres.go`, `memory.go`, `idrg_parallel.go`):
   - Persist `idrg_cost_weight`, `idrg_kris_cost_weight`, `idrg_total_cost_weight`, `idrg_topup_total_tarif`, `idrg_ungroupable_code` (cleared to `NULL` when a previously ungroupable SEP succeeds), and `eklaim_audit_flags` inside both `UpdateClaimFromEKlaim` and `SaveClaimIDRGFromEKlaim` non-destructively.
   - Include `audit_flags` and `ungroupable_info` in `GetIDRGParallelDetail` response (`IDRGParallelDetail`) as additive optional fields.
-- [ ] **Add Ungroupable Catalog Endpoint (Read-Only)**:
+- [x] **Add Ungroupable Catalog Endpoint (Read-Only)**:
   - `GET /api/v1/coding-master/idrg-ungroupables` (authenticated, cacheable) returning the 17-code catalog for frontend lookup & quick reference drawer.
-- [ ] **Optional P2 (Read-Only `get_claim_status`)**:
+- [x] **Optional P2 (Read-Only `get_claim_status`)**:
   - Add optional interface `EKlaimStatusProvider` (`GetClaimStatus(ctx, noSEP)`) implemented by `LiveAdapter` calling read-only `get_claim_status` WS method (returns BPJS verification status via E-Klaim), persisting into `claims.bpjs_claim_status` + `bpjs_claim_status_synced_at`. Exposed via existing per-SEP refresh or `POST /api/v1/idrg-parallel/claim-status` (gated behind `ENABLE_EKLAIM_CLAIM_STATUS=false` default so it never increases E-Klaim load unless explicitly enabled).
 
 ---

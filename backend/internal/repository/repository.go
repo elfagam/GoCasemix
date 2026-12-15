@@ -8,6 +8,8 @@ import (
 	"github.com/rsas/gocasemix/backend/internal/metrics"
 	"github.com/rsas/gocasemix/backend/internal/middleware"
 	"github.com/rsas/gocasemix/backend/internal/worker"
+	"github.com/rsas/gocasemix/backend/internal/worker/eklaim"
+	"github.com/rsas/gocasemix/backend/internal/worker/simrs"
 )
 
 var (
@@ -18,8 +20,15 @@ var (
 	ErrReconciliationItemIdentity = errors.New("invalid reconciliation item identity")
 )
 
-// UserRecord represents a row in the users table (Zero PII — system account only).
+// DPJPContact identifies a verified staff WhatsApp recipient.
+type DPJPContact struct {
+	WhatsAppNumber     *string    `json:"whatsapp_number,omitempty"`
+	WhatsAppVerifiedAt *time.Time `json:"whatsapp_verified_at,omitempty"`
+}
+
+// UserRecord represents a system account, including DPJP contact for user administration.
 type UserRecord struct {
+	DPJPContact
 	ID                 int64      `json:"id"`
 	Username           string     `json:"username"`
 	FullName           string     `json:"full_name"`
@@ -28,6 +37,7 @@ type UserRecord struct {
 	RoleCode           string     `json:"role_code"`
 	SMFCode            *string    `json:"smf_code,omitempty"`
 	KodeKoder          *string    `json:"kode_koder,omitempty"`
+	KodeDokterKhanza   *string    `json:"kode_dokter_khanza,omitempty"`
 	IsActive           bool       `json:"is_active"`
 	FRM024Ref          *string    `json:"frm024_ref,omitempty"`
 	LastLoginAt        *time.Time `json:"last_login_at,omitempty"`
@@ -45,24 +55,28 @@ type UserFilter struct {
 
 // CreateUserInput holds validated fields for creating a system user account (FRM-024/REG-024).
 type CreateUserInput struct {
-	Username     string
-	FullName     string
-	EmployeeCode *string
-	PasswordHash string
-	RoleCode     string
-	SMFCode      *string
-	KodeKoder    *string
-	IsActive     bool
-	FRM024Ref    *string
+	DPJPContact
+	Username         string
+	FullName         string
+	EmployeeCode     *string
+	PasswordHash     string
+	RoleCode         string
+	SMFCode          *string
+	KodeKoder        *string
+	KodeDokterKhanza *string
+	IsActive         bool
+	FRM024Ref        *string
 }
 
 // UpdateUserInput holds normalized fields for updating a system user account.
 type UpdateUserInput struct {
+	DPJPContact
 	FullName           string
 	EmployeeCode       *string
 	RoleCode           string
 	SMFCode            *string
 	KodeKoder          *string
+	KodeDokterKhanza   *string
 	IsActive           bool
 	FRM024Ref          *string
 	LastAccessReviewAt *time.Time
@@ -102,6 +116,7 @@ type MasterListRecord struct {
 
 // DashboardFilter carries global query parameters for Wave 1 & Wave 2 dashboard endpoints.
 type DashboardFilter struct {
+	AsOfDate   time.Time // WITA reference date for D09 and D11
 	Tahun      int
 	Bulan      *int
 	JenisRawat string // optional: RI | RJ
@@ -143,9 +158,32 @@ type PendingClaimOption struct {
 	SMFCode       string `json:"smf_code"`
 	StatusKlaim   string `json:"status_klaim"`
 	NilaiDiajukan *int64 `json:"nilai_diajukan"`
+	HasRegister   bool   `json:"has_register"`
 }
 
 const PendingClaimSearchLimit = 15
+
+func isSEPSuffix(query string) bool {
+	if len(query) < 6 {
+		return false
+	}
+	for _, digit := range query {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// OperationalClaimOption is the episode context shared by Query DPJP and Self-Audit.
+type OperationalClaimOption struct {
+	NoSEP         string `json:"no_sep"`
+	SMFCode       string `json:"smf_code"`
+	JenisRawat    string `json:"jenis_rawat"`
+	TglPulang     string `json:"tgl_pulang"`
+	KodeDPJP      string `json:"kode_dpjp"`
+	RIChecklistID *int64 `json:"ri_checklist_id,omitempty"`
+}
 
 // ClaimPendingRecord represents a row in claim_pendings (Zero PII, int64 rupiah).
 type ClaimPendingRecord struct {
@@ -195,26 +233,31 @@ type ClaimDisputeRecord struct {
 
 // DPJPQueryRecord represents a row in dpjp_queries (Zero PII).
 type DPJPQueryRecord struct {
-	OutsidePeriod        bool       `json:"outside_period"`
-	ID                   int64      `json:"id"`
-	NoSEP                string     `json:"no_sep"`
-	WaktuQuery           time.Time  `json:"waktu_query"`
-	SMFCode              string     `json:"smf_code"`
-	KodeDPJP             string     `json:"kode_dpjp"`
-	Isu                  string     `json:"isu"`
-	FormatQuery          *string    `json:"format_query,omitempty"`
-	FaktaKlinis          *string    `json:"fakta_klinis,omitempty"`
-	OpsiJawaban          []string   `json:"opsi_jawaban,omitempty"`
-	JawabanDPJP          *string    `json:"jawaban_dpjp,omitempty"`
-	EtikaNetralConfirmed bool       `json:"etika_netral_confirmed"`
-	EthicsWarnings       []string   `json:"ethics_warnings,omitempty"`
-	WaktuJawab           *time.Time `json:"waktu_jawab,omitempty"`
-	KodeBerubah          *bool      `json:"kode_berubah,omitempty"`
-	DurasiJam            *float64   `json:"durasi_jam,omitempty"`
-	TepatWaktu48j        *bool      `json:"tepat_waktu_48j,omitempty"`
-	CreatedBy            *int64     `json:"created_by,omitempty"`
-	CreatedAt            time.Time  `json:"created_at"`
-	UpdatedAt            time.Time  `json:"updated_at"`
+	DPJPAssignment
+	ParentQueryID        *int64                   `json:"parent_query_id,omitempty"`
+	FollowUpQueryID      *int64                   `json:"follow_up_query_id,omitempty"`
+	LatestVerification   *DPJPVerificationSummary `json:"latest_verification,omitempty"`
+	JenisRawat           string                   `json:"jenis_rawat,omitempty"`
+	OutsidePeriod        bool                     `json:"outside_period"`
+	ID                   int64                    `json:"id"`
+	NoSEP                string                   `json:"no_sep"`
+	WaktuQuery           time.Time                `json:"waktu_query"`
+	SMFCode              string                   `json:"smf_code"`
+	KodeDPJP             string                   `json:"kode_dpjp"`
+	Isu                  string                   `json:"isu"`
+	FormatQuery          *string                  `json:"format_query,omitempty"`
+	FaktaKlinis          *string                  `json:"fakta_klinis,omitempty"`
+	OpsiJawaban          []string                 `json:"opsi_jawaban,omitempty"`
+	JawabanDPJP          *string                  `json:"jawaban_dpjp,omitempty"`
+	EtikaNetralConfirmed bool                     `json:"etika_netral_confirmed"`
+	EthicsWarnings       []string                 `json:"ethics_warnings,omitempty"`
+	WaktuJawab           *time.Time               `json:"waktu_jawab,omitempty"`
+	KodeBerubah          *bool                    `json:"kode_berubah,omitempty"`
+	DurasiJam            *float64                 `json:"durasi_jam,omitempty"`
+	TepatWaktu48j        *bool                    `json:"tepat_waktu_48j,omitempty"`
+	CreatedBy            *int64                   `json:"created_by,omitempty"`
+	CreatedAt            time.Time                `json:"created_at"`
+	UpdatedAt            time.Time                `json:"updated_at"`
 }
 
 // CodingAuditRecord represents a row in coding_audits (with required smf_code per C1).
@@ -231,6 +274,8 @@ type CodingAuditRecord struct {
 	AuditedBy           *int64    `json:"audited_by,omitempty"`
 	CreatedAt           time.Time `json:"created_at"`
 	UpdatedAt           time.Time `json:"updated_at"`
+	Source              string    `json:"sumber"`
+	DampakBelumDinilai  *int      `json:"dampak_belum_dinilai"`
 }
 
 // SelfAuditFilter carries query filters for 8-point pre-submit self-audit endpoints (Modul A).
@@ -256,6 +301,7 @@ type CodingSelfAuditRecord struct {
 	CekDSBerbukti       string    `json:"cek_ds_berbukti"`
 	CekDSTidakTerlewat  string    `json:"cek_ds_tidak_terlewat"`
 	CekSpesifikQuery    string    `json:"cek_spesifik_query"`
+	DPJPQueryID         *int64    `json:"dpjp_query_id,omitempty"`
 	CekKamusIMBenar     string    `json:"cek_kamus_im_benar"`
 	CekProsedurSesuai   string    `json:"cek_prosedur_sesuai"`
 	CekBerkasLengkap    string    `json:"cek_berkas_lengkap"`
@@ -314,24 +360,78 @@ type RIDocumentChecklistRecord struct {
 	UpdatedAt         time.Time         `json:"updated_at"`
 }
 
-// IDRGParallelRecord represents a row in idrg_parallel_cases enriched with claim INA-CBG baseline.
+const (
+	IDRGParallelDraft = "DRAFT"
+	IDRGParallelReady = "READY"
+)
+
+type IDRGParallelBaseline struct {
+	NoSEP          string `json:"no_sep"`
+	SMFCode        string `json:"smf_code"`
+	JenisRawat     string `json:"jenis_rawat"`
+	TglPulang      string `json:"tgl_pulang"`
+	INACBGCode     string `json:"ina_cbg_code"`
+	SeverityINACBG string `json:"severity_inacbg"`
+	TarifINACBG    int64  `json:"tarif_inacbg"`
+}
+
+type IDRGGrouping struct {
+	IDRGCode          string `json:"idrg_code"`
+	SeverityIDRG      string `json:"severity_idrg"`
+	TarifIDRGSimulasi *int64 `json:"tarif_idrg_simulasi"`
+}
+
+type IDRGEKlaimGrouping struct {
+	IDRGGrouping
+	SyncedAt time.Time `json:"synced_at"`
+}
+
+// IDRGParallelRecord is a saved coder entry with the current INA-CBG baseline.
 type IDRGParallelRecord struct {
-	ID                int64     `json:"id"`
-	NoSEP             string    `json:"no_sep"`
-	SMFCode           string    `json:"smf_code"`
-	INACBGCode        string    `json:"ina_cbg_code,omitempty"`
-	SeverityINACBG    string    `json:"severity_inacbg,omitempty"`
-	TarifINACBG       int64     `json:"tarif_inacbg"`
-	IDRGCode          string    `json:"idrg_code"`
-	SeverityIDRG      string    `json:"severity_idrg"`
-	TarifIDRGSimulasi int64     `json:"tarif_idrg_simulasi"`
-	SelisihTarif      int64     `json:"selisih_tarif"`
-	IsSeverityDrop    bool      `json:"is_severity_drop"`
-	PenyebabBeda      *string   `json:"penyebab_beda,omitempty"`
-	Catatan           string    `json:"catatan,omitempty"`
-	CodedBy           *int64    `json:"coded_by,omitempty"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	IDRGParallelBaseline
+	IDRGGrouping
+	ID             int64     `json:"id"`
+	Status         string    `json:"status"`
+	SelisihTarif   *int64    `json:"selisih_tarif"`
+	IsSeverityDrop bool      `json:"is_severity_drop"`
+	PenyebabBeda   *string   `json:"penyebab_beda,omitempty"`
+	Catatan        string    `json:"catatan,omitempty"`
+	CodedBy        *int64    `json:"coded_by,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+type EKlaimCodingDetail struct {
+	eklaim.ClaimCoding
+	ReadAt time.Time `json:"read_at"`
+}
+
+type IDRGParallelDetail struct {
+	IDRGParallelBaseline
+	Record          *IDRGParallelRecord        `json:"record"`
+	EKlaim          *IDRGEKlaimGrouping        `json:"eklaim"`
+	Coding          *EKlaimCodingDetail        `json:"coding"`
+	AuditFlags      []eklaim.ClinicalAuditFlag `json:"audit_flags,omitempty"`
+	UngroupableInfo *eklaim.UngroupableInfo    `json:"ungroupable_info,omitempty"`
+}
+
+func (r *IDRGParallelRecord) setComparisons() {
+	r.SelisihTarif = nil
+	r.IsSeverityDrop = false
+	if r.Status != IDRGParallelReady {
+		return
+	}
+	if r.TarifINACBG > 0 && r.TarifIDRGSimulasi != nil && *r.TarifIDRGSimulasi > 0 {
+		difference := *r.TarifIDRGSimulasi - r.TarifINACBG
+		r.SelisihTarif = &difference
+	}
+	r.IsSeverityDrop = metrics.IsSeverityDrop(r.SeverityINACBG, r.SeverityIDRG)
+}
+
+func (r *IDRGParallelRecord) canCompare() bool {
+	_, validBaseline := metrics.SeverityOrdinal(r.SeverityINACBG)
+	_, validSeverity := metrics.SeverityOrdinal(r.SeverityIDRG)
+	return r.SelisihTarif != nil || (validBaseline && validSeverity)
 }
 
 // ReconciliationItemRecord represents a line item in reconciliation_items (int64 rupiah).
@@ -420,6 +520,7 @@ type CoderWorkloadRecord struct {
 
 // ClaimSummaryExportRow holds strictly Zero-PII claim fields for CSV export.
 type ClaimSummaryExportRow struct {
+	simrs.DPJPCodes
 	NoSEP          string
 	TglPulang      string
 	JenisRawat     string
@@ -437,6 +538,8 @@ type ClaimSummaryExportRow struct {
 
 // Repository unifies Auth, Settings, Sync Worker, Audit Log, Operational CRUD, and Wave 1 & 2 Dashboard data access.
 type Repository interface {
+	DPJPInboxRepository
+	FraudReviewRepository
 	worker.Store
 	middleware.AuditRecorder
 
@@ -466,11 +569,13 @@ type Repository interface {
 	ListPublicHolidays(ctx context.Context) ([]time.Time, error)
 	UpsertPublicHoliday(ctx context.Context, date time.Time, description string, actorID *int64) error
 	LookupClaimBySEP(ctx context.Context, noSEP string) (*ClaimLookup, error)
+	SearchOperationalClaims(ctx context.Context, noSEP, smfScope string) ([]OperationalClaimOption, error)
 	SearchPendingClaims(ctx context.Context, filter DashboardFilter, noSEP string) ([]PendingClaimOption, error)
 
 	// Wave 1 Dashboard Queries (D01, D02, D09, D11, D12)
 	QueryDashboardSummary(ctx context.Context, filter DashboardFilter) (metrics.D01Input, []metrics.D02RawRow, error)
 	QueryD09Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D09GroupInput, error)
+	QueryCostClaimDetails(ctx context.Context, filter CostClaimFilter) (CostClaimPage, error)
 	QueryD11Rows(ctx context.Context, filter DashboardFilter, longLOSThreshold int) ([]metrics.D11SMFInput, error)
 	QueryD12Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D12SMFInput, error)
 
@@ -481,6 +586,7 @@ type Repository interface {
 	GetD04Snapshot(ctx context.Context, filter DashboardFilter) (*D04Snapshot, error)
 	SaveD04Snapshot(ctx context.Context, filter DashboardFilter, snapshot D04Snapshot, actorID *int64) error
 	QueryD04ClaimDetails(ctx context.Context, filter D04DetailFilter) (D04DetailPage, error)
+	ListFraudClaims(ctx context.Context, year int, month time.Month, smf string) ([]metrics.FraudClaimInput, error)
 	QueryD05Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D05AuditRow, error)
 	QueryD06D07Rows(ctx context.Context, filter DashboardFilter) ([]metrics.D06RowInput, []metrics.D07RowInput, error)
 	QueryD08Queries(ctx context.Context, filter DashboardFilter) ([]metrics.D08QueryItem, error)
@@ -499,13 +605,20 @@ type Repository interface {
 	ListDPJPQueries(ctx context.Context, filter OperationalFilter, slaHours int) ([]DPJPQueryRecord, error)
 	GetDPJPQueryByID(ctx context.Context, id int64, slaHours int) (*DPJPQueryRecord, error)
 	CreateDPJPQuery(ctx context.Context, rec DPJPQueryRecord, slaHours int) (DPJPQueryRecord, error)
+	ListDPJPQueryVerifications(ctx context.Context, queryID int64) ([]DPJPQueryVerification, error)
+	CreateDPJPQueryVerification(ctx context.Context, queryID int64, record DPJPQueryVerification, expectedUpdatedAt time.Time) (DPJPQueryVerification, bool, error)
 	UpdateDPJPQuery(ctx context.Context, rec DPJPQueryRecord, slaHours int) (DPJPQueryRecord, error)
 
 	ListCodingAudits(ctx context.Context, filter OperationalFilter) ([]CodingAuditRecord, error)
 	CreateCodingAudit(ctx context.Context, rec CodingAuditRecord) (CodingAuditRecord, error)
 
-	ListIDRGParallelCases(ctx context.Context, filter OperationalFilter) ([]IDRGParallelRecord, error)
-	UpsertIDRGParallelCase(ctx context.Context, rec IDRGParallelRecord) (IDRGParallelRecord, error)
+	ListCodingAuditCases(ctx context.Context, filter OperationalFilter) ([]CodingAuditCase, error)
+	GetCodingAuditCaseDetail(ctx context.Context, sep, scope string) (CodingAuditCaseDetail, error)
+	UpsertCodingAuditCase(ctx context.Context, rec CodingAuditCase, scope string) (CodingAuditCase, error)
+
+	ListIDRGParallelCases(ctx context.Context, filter DashboardFilter, noSEP string) ([]IDRGParallelRecord, error)
+	GetIDRGParallelDetail(ctx context.Context, noSEP, smfScope string) (IDRGParallelDetail, error)
+	UpsertIDRGParallelCase(ctx context.Context, rec IDRGParallelRecord, smfScope string) (IDRGParallelRecord, error)
 
 	// Wave 3 Dashboard Queries (D10, D13, D14)
 	QueryD10Periods(ctx context.Context, filter DashboardFilter) ([]metrics.D10PeriodInput, error)
@@ -536,7 +649,7 @@ type Repository interface {
 	ListCodingSelfAudits(ctx context.Context, filter SelfAuditFilter) ([]CodingSelfAuditRecord, error)
 	GetCodingSelfAuditByID(ctx context.Context, id int64) (*CodingSelfAuditRecord, error)
 	UpsertCodingSelfAudit(ctx context.Context, rec CodingSelfAuditRecord) (CodingSelfAuditRecord, error)
-	UpdateCodingSelfAudit(ctx context.Context, rec CodingSelfAuditRecord) (CodingSelfAuditRecord, error)
+	UpdateCodingSelfAudit(ctx context.Context, rec CodingSelfAuditRecord, changeDPJPEvidence bool) (CodingSelfAuditRecord, error)
 	DeleteCodingSelfAudit(ctx context.Context, id int64) error
 	QueryCodingSelfAuditSummary(ctx context.Context, filter SelfAuditFilter) (metrics.SelfAuditSummary, error)
 

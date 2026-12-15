@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rsas/gocasemix/backend/internal/auth"
+	"github.com/rsas/gocasemix/backend/internal/calendar"
 	"github.com/rsas/gocasemix/backend/internal/metrics"
 	"github.com/rsas/gocasemix/backend/internal/middleware"
 	"github.com/rsas/gocasemix/backend/internal/worker"
@@ -18,65 +19,78 @@ import (
 
 type memClaim struct {
 	simrs.DPJPCodes
-	NoSEP             string
-	TglPulang         time.Time
-	JenisRawat        string
-	SMFCode           string
-	KelasRawat        string
-	KodeDPJP          string
-	BiayaRiilRS       int64
-	LOSHari           int16
-	IsResume24Jam     *bool
-	ResumeSignedAt    *time.Time
-	IsReadmisi30Hari  bool
-	SIMRSUpdatedAt    time.Time
-	KodeKoder         string
-	KelompokKasus     string
-	INACBGCode        string
-	SeverityINACBG    string
-	TarifINACBG       int64
-	TglKirimKlaim     *time.Time
-	EKlaimSyncedAt    *time.Time
-	IDRGCode          *string
-	SeverityIDRG      *string
-	TarifIDRGSimulasi *int64
-	StatusKlaim       string
-	NilaiDiajukan     int64
-	PernahPendingBPJS bool
-	NilaiDisetujui    int64
-	TglVerifikasiBPJS *time.Time
-	VKlaimSyncedAt    *time.Time
+	NoSEP                   string
+	TglPulang               time.Time
+	JenisRawat              string
+	SMFCode                 string
+	KelasRawat              string
+	KodeDPJP                string
+	BiayaRiilRS             int64
+	LOSHari                 int16
+	IsResume24Jam           *bool
+	ResumeSignedAt          *time.Time
+	IsReadmisi30Hari        bool
+	HariSejakPulangTerakhir *int16
+	SIMRSUpdatedAt          time.Time
+	KodeKoder               string
+	KelompokKasus           string
+	INACBGCode              string
+	SeverityINACBG          string
+	TarifINACBG             int64
+	TglKirimKlaim           *time.Time
+	SendDateSource          string
+	EKlaimSyncedAt          *time.Time
+	IDRGGrouping
+	IDRGEKlaimSyncedAt      *time.Time
+	EKlaimCoding            *EKlaimCodingDetail
+	IDRGCostWeight          *string
+	IDRGKRISCostWeight      *string
+	IDRGTotalCostWeight     *string
+	IDRGTopupTotalTarif     int64
+	IDRGUngroupableCode     *string
+	EKlaimAuditFlags        []eklaim.ClinicalAuditFlag
+	BPJSClaimStatus         string
+	BPJSClaimStatusSyncedAt *time.Time
+	StatusKlaim             string
+	NilaiDiajukan      int64
+	PernahPendingBPJS  bool
+	NilaiDisetujui     int64
+	TglVerifikasiBPJS  *time.Time
+	VKlaimSyncedAt     *time.Time
 }
 
 // MemoryRepository provides a clean, thread-safe in-memory Repository fallback
 // for local development and automated testing when DATABASE_URL is not configured.
 type MemoryRepository struct {
-	mu               sync.RWMutex
-	users            map[int64]*UserRecord
-	usersByName      map[string]*UserRecord
-	nextUserID       int64
-	refreshTokens    map[string]*RefreshTokenRecord // keyed by token_hash
-	nextTokID        int64
-	settings         map[string]SystemSetting
-	masterLists      []MasterListRecord
-	publicHolidays   []time.Time
-	d04Snapshots     map[d04SnapshotScope]D04Snapshot
-	claims           map[string]*memClaim
-	pendings         []ClaimPendingRecord
-	disputes         []ClaimDisputeRecord
-	dpjpQueries      []DPJPQueryRecord
-	codingAudits     []CodingAuditRecord
-	codingSelfAudits []CodingSelfAuditRecord
-	riDocChecklists  []RIDocumentChecklistRecord
-	idrgParallels    []IDRGParallelRecord
-	reconciliations  []ReconciliationRecord
-	auditFindings    []AuditFindingRecord
-	coderWorkloads   []CoderWorkloadRecord
-	nextOpID         int64
-	checkpoints      map[string]worker.Checkpoint
-	syncLogs         []worker.SyncLog
-	auditLogs        []middleware.AuditEntry
-	mvRefreshes      int
+	mu                sync.RWMutex
+	users             map[int64]*UserRecord
+	usersByName       map[string]*UserRecord
+	nextUserID        int64
+	refreshTokens     map[string]*RefreshTokenRecord // keyed by token_hash
+	nextTokID         int64
+	settings          map[string]SystemSetting
+	masterLists       []MasterListRecord
+	publicHolidays    []time.Time
+	d04Snapshots      map[d04SnapshotScope]D04Snapshot
+	claims            map[string]*memClaim
+	pendings          []ClaimPendingRecord
+	disputes          []ClaimDisputeRecord
+	dpjpQueries       []DPJPQueryRecord
+	dpjpVerifications []DPJPQueryVerification
+	codingAudits      []CodingAuditRecord
+	codingAuditCases  map[string]CodingAuditCase
+	codingSelfAudits  []CodingSelfAuditRecord
+	riDocChecklists   []RIDocumentChecklistRecord
+	idrgParallels     []IDRGParallelRecord
+	reconciliations   []ReconciliationRecord
+	auditFindings     []AuditFindingRecord
+	fraudReviews      []FraudReview
+	coderWorkloads    []CoderWorkloadRecord
+	nextOpID          int64
+	checkpoints       map[string]worker.Checkpoint
+	syncLogs          []worker.SyncLog
+	auditLogs         []middleware.AuditEntry
+	mvRefreshes       int
 }
 
 // NewMemoryRepository initializes an in-memory repository with default dev users,
@@ -209,21 +223,21 @@ func (r *MemoryRepository) seedDefaults() {
 			JenisRawat: "RI", SMFCode: "PENYAKIT_DALAM", KelasRawat: "KELAS_2", KodeDPJP: "DPJP-PD-01",
 			BiayaRiilRS: 7200000, LOSHari: 5, IsResume24Jam: &tTrue, IsReadmisi30Hari: false,
 			KelompokKasus: "Infeksi & Penyakit Dalam", TarifINACBG: 8500000, TglKirimKlaim: &sent,
-			StatusKlaim: "LAYAK", NilaiDiajukan: 8700000, NilaiDisetujui: 8500000, SIMRSUpdatedAt: now,
+			StatusKlaim: "LAYAK", NilaiDiajukan: 8700000, NilaiDisetujui: 8500000, SIMRSUpdatedAt: now, VKlaimSyncedAt: &now,
 		},
 		{
 			NoSEP: "1801R0010127V000002", TglPulang: time.Date(y, 1, 12, 0, 0, 0, 0, time.UTC),
 			JenisRawat: "RI", SMFCode: "BEDAH", KelasRawat: "KELAS_1", KodeDPJP: "DPJP-BD-01",
 			BiayaRiilRS: 15000000, LOSHari: 12, IsResume24Jam: &tFalse, IsReadmisi30Hari: true,
 			KelompokKasus: "Prosedur Bedah Mayor", TarifINACBG: 12000000, TglKirimKlaim: &sent,
-			StatusKlaim: "PENDING", NilaiDiajukan: 12000000, NilaiDisetujui: 0, SIMRSUpdatedAt: now,
+			StatusKlaim: "PENDING", NilaiDiajukan: 12000000, NilaiDisetujui: 0, SIMRSUpdatedAt: now, VKlaimSyncedAt: &now,
 		},
 		{
 			NoSEP: "1801R0010127V000003", TglPulang: time.Date(y, 2, 5, 0, 0, 0, 0, time.UTC),
 			JenisRawat: "RI", SMFCode: "ANAK", KelasRawat: "KELAS_3", KodeDPJP: "DPJP-AN-01",
 			BiayaRiilRS: 4100000, LOSHari: 4, IsResume24Jam: &tTrue, IsReadmisi30Hari: false,
 			KelompokKasus: "Pediatri Infeksi", TarifINACBG: 4800000, TglKirimKlaim: &sent,
-			StatusKlaim: "LAYAK", NilaiDiajukan: 4900000, NilaiDisetujui: 4800000, SIMRSUpdatedAt: now,
+			StatusKlaim: "LAYAK", NilaiDiajukan: 4900000, NilaiDisetujui: 4800000, SIMRSUpdatedAt: now, VKlaimSyncedAt: &now,
 		},
 	}
 	for _, c := range sampleClaims {
@@ -587,6 +601,7 @@ func (r *MemoryRepository) UpsertClaimFromSIMRS(_ context.Context, ep simrs.SIMR
 	c.IsResume24Jam = ep.IsResume24Jam
 	c.ResumeSignedAt = ep.ResumeSignedAt
 	c.IsReadmisi30Hari = ep.IsReadmisi30Hari
+	c.HariSejakPulangTerakhir = ep.HariSejakPulangTerakhir
 	c.SIMRSUpdatedAt = ep.SIMRSUpdatedAt
 	return nil
 }
@@ -594,36 +609,46 @@ func (r *MemoryRepository) UpsertClaimFromSIMRS(_ context.Context, ep simrs.SIMR
 func (r *MemoryRepository) ListPendingEKlaimSEPs(_ context.Context, limit int) ([]string, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	type pendingClaim struct {
-		sep            string
-		tglPulang      time.Time
-		simrsUpdatedAt time.Time
+	if limit <= 0 {
+		limit = 500
 	}
-	var pending []pendingClaim
-	for sep, c := range r.claims {
+	now := time.Now()
+	earliestDischarge := calendar.DateKey(now.AddDate(0, 0, -eklaimDispatchRecheckDays))
+	recheckBefore := now.Add(-eklaimDispatchRecheckAge)
+	var pending, rechecks []*memClaim
+	for _, c := range r.claims {
 		if c.EKlaimSyncedAt == nil || c.SIMRSUpdatedAt.After(*c.EKlaimSyncedAt) {
-			pending = append(pending, pendingClaim{
-				sep:            sep,
-				tglPulang:      c.TglPulang,
-				simrsUpdatedAt: c.SIMRSUpdatedAt,
-			})
+			pending = append(pending, c)
+		} else if !c.EKlaimSyncedAt.After(recheckBefore) && c.TglPulang.Format(time.DateOnly) >= earliestDischarge &&
+			!c.hasBPJSMonitorRecord() && !c.hasBPJSSendDate() {
+			rechecks = append(rechecks, c)
 		}
 	}
-	sort.Slice(pending, func(i, j int) bool {
-		if !pending[i].tglPulang.Equal(pending[j].tglPulang) {
-			return pending[i].tglPulang.After(pending[j].tglPulang)
+	newestFirst := func(a, b *memClaim) bool {
+		if !a.TglPulang.Equal(b.TglPulang) {
+			return a.TglPulang.After(b.TglPulang)
 		}
-		if !pending[i].simrsUpdatedAt.Equal(pending[j].simrsUpdatedAt) {
-			return pending[i].simrsUpdatedAt.After(pending[j].simrsUpdatedAt)
+		if !a.SIMRSUpdatedAt.Equal(b.SIMRSUpdatedAt) {
+			return a.SIMRSUpdatedAt.After(b.SIMRSUpdatedAt)
 		}
-		return pending[i].sep < pending[j].sep
+		return a.NoSEP < b.NoSEP
+	}
+	sort.Slice(pending, func(i, j int) bool { return newestFirst(pending[i], pending[j]) })
+	sort.Slice(rechecks, func(i, j int) bool {
+		a, b := rechecks[i], rechecks[j]
+		if !a.EKlaimSyncedAt.Equal(*b.EKlaimSyncedAt) {
+			return a.EKlaimSyncedAt.Before(*b.EKlaimSyncedAt)
+		}
+		return newestFirst(a, b)
 	})
-	if limit > 0 && len(pending) > limit {
-		pending = pending[:limit]
+	pending = pending[:min(limit, len(pending))]
+	recheckSlots := min(limit-len(pending), eklaimDispatchRecheckLimit, len(rechecks))
+	out := make([]string, 0, len(pending)+recheckSlots)
+	for _, c := range pending {
+		out = append(out, c.NoSEP)
 	}
-	out := make([]string, len(pending))
-	for i, p := range pending {
-		out[i] = p.sep
+	for _, c := range rechecks[:recheckSlots] {
+		out = append(out, c.NoSEP)
 	}
 	return out, nil
 }
@@ -650,30 +675,24 @@ func (r *MemoryRepository) UpdateClaimFromEKlaim(_ context.Context, res eklaim.E
 	if res.TarifINACBG > 0 {
 		c.TarifINACBG = res.TarifINACBG
 	}
-	if res.TglKirimKlaim != nil {
+	if res.TglKirimKlaim != nil && (c.SendDateSource == "" || res.SendDateSource == eklaim.SendSourceBPJS ||
+		(res.SendDateSource != "" && c.SendDateSource != eklaim.SendSourceBPJS)) {
 		t := *res.TglKirimKlaim
 		c.TglKirimKlaim = &t
+		c.SendDateSource = res.SendDateSource
 	}
-	if enableIDRG {
-		if res.IDRGCode != nil {
-			if v := truncateRunes(*res.IDRGCode, 32); v != "" {
-				c.IDRGCode = &v
-			}
-		}
-		if res.SeverityIDRG != nil {
-			if v := strings.TrimSpace(*res.SeverityIDRG); v != "" {
-				c.SeverityIDRG = &v
-			}
-		}
-		if res.TarifIDRGSimulasi != nil && *res.TarifIDRGSimulasi > 0 {
-			v := *res.TarifIDRGSimulasi
-			c.TarifIDRGSimulasi = &v
-		}
+	now := time.Now().UTC()
+	if grouping := verifiedEKlaimIDRG(res, enableIDRG); grouping.IDRGCode != "" {
+		c.IDRGGrouping = grouping
+		c.IDRGEKlaimSyncedAt = &now
 	}
 	if res.TglKirimKlaim != nil && c.StatusKlaim == "BELUM_KIRIM" {
 		c.StatusKlaim = "TERKIRIM"
 	}
-	now := time.Now().UTC()
+	mergeEKlaimCoding(c, res.Coding, now)
+	if cols, err := extractEKlaim510xColumns(res, enableIDRG); err == nil {
+		applyEKlaim510xColumnsToMemClaim(c, cols)
+	}
 	c.EKlaimSyncedAt = &now
 	return nil
 }
@@ -845,14 +864,37 @@ func matchesClaimFilter(c *memClaim, f DashboardFilter) bool {
 	return true
 }
 
+func (c *memClaim) hasBPJSSendDate() bool {
+	return c.TglKirimKlaim != nil && c.SendDateSource == eklaim.SendSourceBPJS
+}
+
+func (c *memClaim) hasBPJSMonitorRecord() bool {
+	return c.VKlaimSyncedAt != nil && c.StatusKlaim != "BELUM_KIRIM"
+}
+
+func (c *memClaim) summaryStatus() string {
+	switch {
+	case c.hasBPJSMonitorRecord():
+		return c.StatusKlaim
+	case c.hasBPJSSendDate():
+		return "TERKIRIM"
+	case c.TglKirimKlaim != nil || c.StatusKlaim != "BELUM_KIRIM":
+		return metrics.StatusUnconfirmedSubmission
+	default:
+		return "BELUM_KIRIM"
+	}
+}
+
 func (r *MemoryRepository) QueryDashboardSummary(_ context.Context, filter DashboardFilter) (metrics.D01Input, []metrics.D02RawRow, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	today := time.Now().Format(time.DateOnly)
 	registered := make(map[string]bool)
+	feedbackRecorded := make(map[string]bool)
 	for _, p := range r.pendings {
+		registered[p.NoSEP] = true
 		if p.TglUmpanBalik <= today {
-			registered[p.NoSEP] = true
+			feedbackRecorded[p.NoSEP] = true
 		}
 	}
 	var rows []metrics.D02RawRow
@@ -860,14 +902,27 @@ func (r *MemoryRepository) QueryDashboardSummary(_ context.Context, filter Dashb
 		if !matchesClaimFilter(c, filter) {
 			continue
 		}
+		status := c.summaryStatus()
 		row := metrics.D02RawRow{
-			Tahun: c.TglPulang.Year(), Bulan: int(c.TglPulang.Month()), StatusKlaim: c.StatusKlaim, Count: 1,
-			Nominal: effectiveTarifINACBG(c), SubmittedNominal: c.NilaiDiajukan, ApprovedNominal: c.NilaiDisetujui,
+			Tahun: c.TglPulang.Year(), Bulan: int(c.TglPulang.Month()), StatusKlaim: status, Count: 1,
+			Nominal: effectiveTarifINACBG(c), SubmittedNominal: c.NilaiDiajukan,
+		}
+		if c.hasBPJSMonitorRecord() {
+			row.ApprovedNominal = c.NilaiDisetujui
+		}
+		if c.TglKirimKlaim != nil && c.SendDateSource == "" {
+			row.UnknownSendDateSourceCount = 1
 		}
 		if c.NilaiDiajukan > 0 {
 			row.SubmittedAmountCount = 1
 		}
-		if c.StatusKlaim == "PENDING" || c.PernahPendingBPJS || registered[c.NoSEP] {
+		if status == "TIDAK_LAYAK" || (status == "LAYAK" && c.NilaiDisetujui > 0) {
+			row.FinalVerificationCount = 1
+		}
+		if status == "PENDING" && !registered[c.NoSEP] {
+			row.PendingWithoutRegister = 1
+		}
+		if c.StatusKlaim == "PENDING" || c.PernahPendingBPJS || feedbackRecorded[c.NoSEP] {
 			row.EverPendingCount = 1
 		}
 		if c.JenisRawat == "RI" {

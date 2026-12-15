@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rsas/gocasemix/backend/internal/coding"
+	"github.com/rsas/gocasemix/backend/internal/worker/eklaim"
 )
 
 type CodingCatalogHandler struct{ catalog coding.Catalog }
@@ -74,6 +75,17 @@ func (h CodingCatalogHandler) Check(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, result, false, "")
+}
+
+// IDRGUngroupables returns the 17 official Kemenkes E-Klaim 5.10.x iDRG ungroupable codes
+// with causes, recommendations, and suggested companion codes (read-only, cacheable).
+func (h CodingCatalogHandler) IDRGUngroupables(w http.ResponseWriter, _ *http.Request) {
+	items := eklaim.AllIDRGUngroupables()
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+		"total": len(items),
+	}, false, "")
 }
 
 func (h CodingCatalogHandler) writeCatalogError(w http.ResponseWriter, err error) bool {

@@ -28,6 +28,47 @@ type idrgClaimSyncStore interface {
 	SaveClaimIDRGFromEKlaim(ctx context.Context, res eklaim.EKlaimGroupingResult, smfScope string) error
 }
 
+type bpjsClaimStatusStore interface {
+	UpdateBPJSClaimStatus(ctx context.Context, noSEP, status, smfScope string) error
+}
+
+// SyncClaimStatus calls the optional read-only E-Klaim get_claim_status WS method
+// and persists the resulting BPJS status into claims.bpjs_claim_status.
+func (e *Engine) SyncClaimStatus(ctx context.Context, noSEP, smfScope string) (*eklaim.EKlaimClaimStatus, error) {
+	statusProv, ok := e.eklaim.(eklaim.EKlaimStatusProvider)
+	store, storeOK := e.store.(bpjsClaimStatusStore)
+	if !ok || !storeOK {
+		return nil, ErrWorkerDisabled
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if locker, ok := e.store.(EKlaimSyncLocker); ok {
+		unlock, locked, err := locker.TryLockEKlaimSync(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !locked {
+			return nil, ErrEKlaimSyncBusy
+		}
+		defer unlock()
+	}
+
+	st, err := statusProv.GetClaimStatus(ctx, noSEP)
+	if errors.Is(err, eklaim.ErrClaimNotFound) {
+		return nil, eklaim.ErrClaimNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrIDRGUpstream, err)
+	}
+	if st != nil && strings.TrimSpace(st.Status) != "" {
+		if err := store.UpdateBPJSClaimStatus(ctx, noSEP, st.Status, smfScope); err != nil {
+			return nil, err
+		}
+	}
+	return st, nil
+}
+
 // SyncClaimIDRG fetches an existing grouper result for a single authorized SEP.
 func (e *Engine) SyncClaimIDRG(ctx context.Context, noSEP, smfScope string) (IDRGClaimSyncStatus, error) {
 	store, ok := e.store.(idrgClaimSyncStore)
