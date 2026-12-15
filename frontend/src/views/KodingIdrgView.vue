@@ -225,6 +225,85 @@ const auditForm = reactive({
   kesalahan_utama: '',
 })
 
+const COMMON_AUDIT_ERRORS: ReadonlyArray<string> = [
+  'Komorbid/CC belum dikode',
+  'DU tidak spesifik (.9)',
+  'Kode pendamping iDRG kurang (36xxxxx)',
+  'TB belum validasi SITB',
+  'Multiplicity +N tidak sesuai',
+]
+
+const knownKoderCodes = computed<string[]>(() => {
+  const set = new Set<string>()
+  for (const row of codingAudits.value) {
+    if (row.kode_koder?.trim()) set.add(row.kode_koder.trim().toUpperCase())
+  }
+  for (const row of d05.value?.by_koder ?? []) {
+    if (row.kode_koder?.trim()) set.add(row.kode_koder.trim().toUpperCase())
+  }
+  return [...set].sort()
+})
+
+const auditLiveWrongCount = computed<number>(() => {
+  const sampel = Math.round(Number(auditForm.sampel) || 0)
+  const benar = Math.round(Number(auditForm.benar) || 0)
+  return Math.max(0, sampel - benar)
+})
+
+const auditLiveAccuracyPct = computed<number | null>(() => {
+  const sampel = Math.round(Number(auditForm.sampel) || 0)
+  const benar = Math.round(Number(auditForm.benar) || 0)
+  if (sampel <= 0 || benar < 0 || benar > sampel) return null
+  return Number(((benar * 100) / sampel).toFixed(1))
+})
+
+const auditValidationError = computed<string>(() => {
+  const sampel = Math.round(Number(auditForm.sampel) || 0)
+  const benar = Math.round(Number(auditForm.benar) || 0)
+  const salahTarif = Math.round(Number(auditForm.salah_berdampak_tarif) || 0)
+  if (sampel <= 0) return 'Jumlah sampel minimal 1.'
+  if (benar < 0 || benar > sampel) return 'Jumlah benar tidak boleh melebihi jumlah sampel.'
+  if (salahTarif < 0 || salahTarif > sampel - benar) {
+    return `Salah berdampak tarif maksimal ${Math.max(0, sampel - benar)} kasus (sampel − benar).`
+  }
+  return ''
+})
+
+const auditPiiWarning = computed<boolean>(() => /\d{10,}/.test(auditForm.kesalahan_utama))
+
+const matchingSepAuditRow = computed<CodingAudit | null>(() => {
+  const sepRows = codingAudits.value.filter(
+    (r) => r.sumber === 'SEP' && r.tahun === auditForm.tahun && r.bulan === auditForm.bulan,
+  )
+  if (sepRows.length === 0) return null
+  const koder = auditForm.kode_koder.trim().toUpperCase()
+  const smf = auditForm.smf_code
+  return (
+    sepRows.find((r) => (!koder || r.kode_koder.toUpperCase() === koder) && (!smf || r.smf_code === smf)) ??
+    sepRows[0] ??
+    null
+  )
+})
+
+function fillAuditFromSepCases(): void {
+  const row = matchingSepAuditRow.value
+  if (!row) return
+  if (!auditForm.kode_koder.trim()) auditForm.kode_koder = row.kode_koder
+  if (!auditForm.smf_code && !authStore.isSmfLocked) auditForm.smf_code = row.smf_code
+  auditForm.sampel = row.sampel
+  auditForm.benar = row.benar
+  auditForm.salah_berdampak_tarif = row.salah_berdampak_tarif
+  if (row.kesalahan_utama && !auditForm.kesalahan_utama.trim()) {
+    auditForm.kesalahan_utama = row.kesalahan_utama
+  }
+}
+
+function appendAuditErrorChip(label: string): void {
+  const current = auditForm.kesalahan_utama.trim()
+  if (current.toLowerCase().includes(label.toLowerCase())) return
+  auditForm.kesalahan_utama = current ? `${current}; ${label}` : label
+}
+
 const parallelForm = reactive({
   idrg_code: '',
   severity_idrg: '' as '' | SeverityLevel,
@@ -1544,131 +1623,203 @@ async function submitCreateParallel(status: IDRGParallelStatus): Promise<void> {
       :month="appStore.filters.bulan ?? null" :scope="appStore.filters.smf_code || ''" :smf-options="appStore.smfOptions"
       @saved="loadAll()" @open-quick-ref="showQuickRefDrawer = true" />
 
-    <!-- Modal: Input Coding Audit -->
-    <div
-      v-if="showAuditModal"
-      class="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
-    >
-      <div class="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl">
-        <div class="flex items-center justify-between border-b border-slate-200 pb-3">
-          <h3 class="text-sm font-bold text-slate-900">Input Audit Koding Bulanan (FRM-020)</h3>
-          <button type="button" class="text-slate-400 hover:text-slate-700" @click="showAuditModal = false">
-            <X class="h-4 w-4" />
-          </button>
-        </div>
+    <!-- Modal: Input Coding Audit (FRM-020) -->
+    <Teleport to="body">
+      <div
+        v-if="showAuditModal"
+        class="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        @keydown.esc="!submitting && (showAuditModal = false)"
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="frm-020-title"
+          class="max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-5 shadow-xl"
+        >
+          <div class="flex items-center justify-between border-b border-slate-200 pb-3">
+            <h3 id="frm-020-title" class="text-sm font-bold text-slate-900">Input Audit Koding Bulanan (FRM-020)</h3>
+            <button type="button" aria-label="Tutup formulir" class="text-slate-400 hover:text-slate-700" @click="showAuditModal = false">
+              <X class="h-4 w-4" />
+            </button>
+          </div>
 
-        <form class="mt-4 space-y-3 text-xs" @submit.prevent="submitCreateAudit">
-          <div v-if="formError" class="rounded-lg bg-rose-50 px-3 py-2 text-rose-700">
-            {{ formError }}
-          </div>
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label class="block font-semibold text-slate-700">Tahun *</label>
-              <input
-                v-model.number="auditForm.tahun"
-                type="number"
-                min="2024"
-                max="2035"
-                required
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              />
+          <form class="mt-4 space-y-3 text-xs" @submit.prevent="submitCreateAudit">
+            <div v-if="formError" role="alert" class="rounded-lg bg-rose-50 px-3 py-2 text-rose-700">
+              {{ formError }}
             </div>
-            <div>
-              <label class="block font-semibold text-slate-700">Bulan *</label>
-              <select
-                v-model.number="auditForm.bulan"
-                required
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+
+            <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <span class="text-[11px] text-slate-600">Rekap otomatis dari Telaah SEP (bila tersedia pada bulan ini):</span>
+              <button
+                type="button"
+                :disabled="!matchingSepAuditRow || submitting"
+                :title="matchingSepAuditRow ? `Salin angka dari Telaah SEP ${matchingSepAuditRow.kode_koder}` : 'Belum ada data Telaah SEP untuk periode/koder/SMF terpilih'"
+                class="rounded-md border border-clinical-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-clinical-700 hover:bg-clinical-50 disabled:cursor-not-allowed disabled:opacity-50"
+                @click="fillAuditFromSepCases"
               >
-                <option v-for="(label, idx) in SHORT_MONTH_LABELS" :key="label" :value="idx + 1">
-                  {{ idx + 1 }} — {{ label }}
-                </option>
-              </select>
+                Isi dari Telaah SEP
+              </button>
             </div>
-            <div>
-              <label class="block font-semibold text-slate-700">Kode Koder *</label>
+
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label class="block font-semibold text-slate-700">Tahun *</label>
+                <input
+                  v-model.number="auditForm.tahun"
+                  type="number"
+                  min="2024"
+                  max="2035"
+                  required
+                  class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700">Bulan *</label>
+                <select
+                  v-model.number="auditForm.bulan"
+                  required
+                  class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                >
+                  <option v-for="(label, idx) in SHORT_MONTH_LABELS" :key="label" :value="idx + 1">
+                    {{ idx + 1 }} — {{ label }}
+                  </option>
+                </select>
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700">Kode Koder *</label>
+                <input
+                  v-model="auditForm.kode_koder"
+                  type="text"
+                  list="frm-020-koder-list"
+                  required
+                  autocomplete="off"
+                  placeholder="KDR-01"
+                  class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs uppercase"
+                />
+                <datalist id="frm-020-koder-list">
+                  <option v-for="code in knownKoderCodes" :key="code" :value="code" />
+                </datalist>
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700">SMF *</label>
+                <select
+                  v-model="auditForm.smf_code"
+                  required
+                  :disabled="authStore.isSmfLocked"
+                  class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                >
+                  <option value="" disabled>Pilih SMF</option>
+                  <option v-for="smf in appStore.smfOptions" :key="smf.value" :value="smf.value">
+                    {{ smf.label }}
+                  </option>
+                </select>
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700">Jumlah Sampel *</label>
+                <input
+                  v-model.number="auditForm.sampel"
+                  type="number"
+                  min="1"
+                  required
+                  class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700">Jumlah Benar *</label>
+                <input
+                  v-model.number="auditForm.benar"
+                  type="number"
+                  min="0"
+                  :max="auditForm.sampel"
+                  required
+                  class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              <!-- Live Preview Strip -->
+              <div class="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span class="font-semibold text-slate-700">
+                    Akurasi:
+                    <strong
+                      class="tabular-nums"
+                      :class="
+                        auditLiveAccuracyPct === null
+                          ? 'text-slate-500'
+                          : auditLiveAccuracyPct >= targetAccPct
+                            ? 'text-emerald-700'
+                            : 'text-rose-700'
+                      "
+                    >
+                      {{ auditLiveAccuracyPct !== null ? `${auditLiveAccuracyPct.toFixed(1).replace('.', ',')}%` : '—' }}
+                    </strong>
+                    · Salah:
+                    <strong class="tabular-nums text-slate-900">{{ formatInteger(auditLiveWrongCount) }} kasus</strong>
+                  </span>
+                  <span class="text-slate-500">Target ≥ {{ formatPercent(targetAccPct) }}</span>
+                </div>
+                <p v-if="auditValidationError" role="alert" class="mt-1 font-semibold text-rose-700">
+                  {{ auditValidationError }}
+                </p>
+              </div>
+
+              <div class="sm:col-span-2">
+                <label class="block font-semibold text-slate-700">Salah Berdampak Tarif</label>
+                <input
+                  v-model.number="auditForm.salah_berdampak_tarif"
+                  type="number"
+                  min="0"
+                  :max="auditLiveWrongCount"
+                  class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="block font-semibold text-slate-700">Kesalahan Utama (Zero PII)</label>
               <input
-                v-model="auditForm.kode_koder"
+                v-model="auditForm.kesalahan_utama"
                 type="text"
-                required
-                placeholder="KDR-01"
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+                placeholder="Contoh: Komorbid/CC belum dikode"
+                class="w-full rounded-lg border px-3 py-2 text-xs"
+                :class="auditPiiWarning ? 'border-rose-400 bg-rose-50/50 text-rose-900' : 'border-slate-300'"
               />
+              <p v-if="auditPiiWarning" role="alert" class="text-[11px] font-semibold text-rose-700">
+                Terdeteksi deret angka ≥ 10 digit (potensi NIK / No. SEP / No. RM). Hapus data identitas pasien agar mematuhi Zero-PII.
+              </p>
+              <div class="flex flex-wrap gap-1.5 pt-0.5">
+                <button
+                  v-for="chip in COMMON_AUDIT_ERRORS"
+                  :key="chip"
+                  type="button"
+                  class="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:border-clinical-300 hover:bg-clinical-50 hover:text-clinical-800"
+                  @click="appendAuditErrorChip(chip)"
+                >
+                  + {{ chip }}
+                </button>
+              </div>
             </div>
-            <div>
-              <label class="block font-semibold text-slate-700">SMF (<code class="font-mono">smf_code</code>) *</label>
-              <select
-                v-model="auditForm.smf_code"
-                required
-                :disabled="authStore.isSmfLocked"
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+
+            <div class="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                class="rounded-lg border border-slate-300 px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                @click="showAuditModal = false"
               >
-                <option value="" disabled>Pilih SMF</option>
-                <option v-for="smf in appStore.smfOptions" :key="smf.value" :value="smf.value">
-                  {{ smf.label }}
-                </option>
-              </select>
+                Batal
+              </button>
+              <button
+                type="submit"
+                :disabled="submitting || Boolean(auditValidationError) || auditPiiWarning"
+                class="rounded-lg bg-clinical-600 px-4 py-2 font-semibold text-white hover:bg-clinical-700 disabled:opacity-60"
+              >
+                {{ submitting ? 'Menyimpan...' : 'Simpan Audit' }}
+              </button>
             </div>
-            <div>
-              <label class="block font-semibold text-slate-700">Jumlah Sampel *</label>
-              <input
-                v-model.number="auditForm.sampel"
-                type="number"
-                min="1"
-                required
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              />
-            </div>
-            <div>
-              <label class="block font-semibold text-slate-700">Jumlah Benar *</label>
-              <input
-                v-model.number="auditForm.benar"
-                type="number"
-                min="0"
-                :max="auditForm.sampel"
-                required
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              />
-            </div>
-            <div class="sm:col-span-2">
-              <label class="block font-semibold text-slate-700">Salah Berdampak Tarif</label>
-              <input
-                v-model.number="auditForm.salah_berdampak_tarif"
-                type="number"
-                min="0"
-                :max="Math.max(0, auditForm.sampel - auditForm.benar)"
-                class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              />
-            </div>
-          </div>
-          <div>
-            <label class="block font-semibold text-slate-700">Kesalahan Utama (Zero PII)</label>
-            <input
-              v-model="auditForm.kesalahan_utama"
-              type="text"
-              placeholder="Contoh: Diagnosis sekunder komorbid belum dikode"
-              class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-            />
-          </div>
-          <div class="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              class="rounded-lg border border-slate-300 px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
-              @click="showAuditModal = false"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              :disabled="submitting"
-              class="rounded-lg bg-clinical-600 px-4 py-2 font-semibold text-white hover:bg-clinical-700 disabled:opacity-60"
-            >
-              {{ submitting ? 'Menyimpan...' : 'Simpan Audit' }}
-            </button>
-          </div>
-        </form>
+          </form>
+        </div>
       </div>
-    </div>
+    </Teleport>
 
     <!-- Modal: Input iDRG Parallel Case -->
     <div

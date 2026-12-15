@@ -452,123 +452,123 @@ function label(entry: CodingMasterEntry | null, system: CodingMaster): string {
     </div>
     <p v-if="checkError" role="alert" class="text-rose-700">{{ checkError }}</p>
 
-    <!-- Live Co-Pilot 5.10.x Suggestions (Traffic-Light + 1-Click Actions) -->
-    <section
-      v-if="result && (visibleSuggestions.length > 0 || dismissedCount > 0)"
-      aria-label="Asisten Koding 5.10.x Co-Pilot"
-      class="space-y-2 rounded-xl border border-clinical-200 bg-clinical-50/40 p-3"
-      :class="{ 'opacity-75 transition-opacity': stale || checking }"
-    >
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-1.5">
-          <Sparkles class="h-3.5 w-3.5 text-clinical-700" aria-hidden="true" />
-          <h4 class="text-xs font-bold text-slate-900">Asisten Koding 5.10.x (Co-Pilot)</h4>
-          <span
-            v-if="blockerCount > 0"
-            class="rounded bg-rose-700 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums"
-          >
-            {{ blockerCount }} Blocker
-          </span>
-          <span
-            v-if="reviewCount > 0"
-            class="rounded bg-amber-700 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums"
-          >
-            {{ reviewCount }} Tinjau
-          </span>
-        </div>
-        <button
-          v-if="dismissedCount > 0"
-          type="button"
-          class="text-[11px] font-semibold text-clinical-700 underline hover:text-clinical-900"
-          @click="restoreDismissed"
-        >
-          Tampilkan lagi ({{ dismissedCount }})
-        </button>
-      </div>
+    <div v-if="result" role="status" class="space-y-2.5" :class="{ 'opacity-75 transition-opacity': stale || checking }">
+      <p class="text-slate-500">Versi master · iDRG {{ result.versions.IDRG?.version ?? '—' }} · INA-CBG {{ result.versions.INA_CBG?.version ?? '—' }}</p>
 
-      <ul v-if="visibleSuggestions.length > 0" class="space-y-2">
-        <li
-          v-for="item in visibleSuggestions"
-          :key="item.id"
-          class="rounded-lg border px-3 py-2.5 text-xs"
-          :class="suggestionCardStyle(item.severity).card"
-        >
-          <div class="flex flex-wrap items-start justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <AlertCircle v-if="item.severity === 'BLOCKER'" class="h-3.5 w-3.5 shrink-0 text-rose-700" aria-hidden="true" />
-              <span
-                class="rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide"
-                :class="suggestionCardStyle(item.severity).badge"
-              >
-                {{ suggestionCardStyle(item.severity).label }}
-              </span>
-              <span class="font-bold">{{ item.title }}</span>
-            </div>
-            <button
-              type="button"
-              class="shrink-0 text-[11px] font-semibold underline opacity-80 hover:opacity-100"
-              @click="dismissSuggestion(item.id)"
+      <!-- Live Co-Pilot 5.10.x Suggestions (Traffic-Light + 1-Click Actions, directly below Versi master and above findings) -->
+      <section
+        v-if="visibleSuggestions.length > 0 || dismissedCount > 0"
+        aria-label="Asisten Koding 5.10.x Co-Pilot"
+        class="space-y-2 rounded-xl border border-clinical-200 bg-clinical-50/40 p-3"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <Sparkles class="h-3.5 w-3.5 text-clinical-700" aria-hidden="true" />
+            <h4 class="text-xs font-bold text-slate-900">Asisten Koding 5.10.x (Co-Pilot)</h4>
+            <span
+              v-if="blockerCount > 0"
+              class="rounded bg-rose-700 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums"
             >
-              {{ item.severity === 'BLOCKER' ? 'Tandai Sudah Dicek' : 'Abaikan' }}
-            </button>
+              {{ blockerCount }} Blocker
+            </span>
+            <span
+              v-if="reviewCount > 0"
+              class="rounded bg-amber-700 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums"
+            >
+              {{ reviewCount }} Tinjau
+            </span>
           </div>
-          <p class="mt-1 leading-relaxed">{{ item.message }}</p>
-
-          <!-- 1-Click Actions -->
-          <div
-            v-if="item.action_type && item.action_type !== 'NONE'"
-            class="mt-2 flex flex-wrap items-center gap-1.5"
+          <button
+            v-if="dismissedCount > 0"
+            type="button"
+            class="text-[11px] font-semibold text-clinical-700 underline hover:text-clinical-900"
+            @click="restoreDismissed"
           >
-            <template v-if="item.action_type === 'ADD_CODE' && item.action_payload?.codes?.length">
+            Tampilkan lagi ({{ dismissedCount }})
+          </button>
+        </div>
+
+        <ul v-if="visibleSuggestions.length > 0" class="space-y-2">
+          <li
+            v-for="item in visibleSuggestions"
+            :key="item.id"
+            class="rounded-lg border px-3 py-2.5 text-xs"
+            :class="suggestionCardStyle(item.severity).card"
+          >
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <AlertCircle v-if="item.severity === 'BLOCKER'" class="h-3.5 w-3.5 shrink-0 text-rose-700" aria-hidden="true" />
+                <span
+                  class="rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide"
+                  :class="suggestionCardStyle(item.severity).badge"
+                >
+                  {{ suggestionCardStyle(item.severity).label }}
+                </span>
+                <span class="font-bold">{{ item.title }}</span>
+              </div>
               <button
-                v-for="cand in item.action_payload.codes"
-                :key="cand"
+                type="button"
+                class="shrink-0 text-[11px] font-semibold underline opacity-80 hover:opacity-100"
+                @click="dismissSuggestion(item.id)"
+              >
+                {{ item.severity === 'BLOCKER' ? 'Tandai Sudah Dicek' : 'Abaikan' }}
+              </button>
+            </div>
+            <p class="mt-1 leading-relaxed">{{ item.message }}</p>
+
+            <!-- 1-Click Actions -->
+            <div
+              v-if="item.action_type && item.action_type !== 'NONE'"
+              class="mt-2 flex flex-wrap items-center gap-1.5"
+            >
+              <template v-if="item.action_type === 'ADD_CODE' && item.action_payload?.codes?.length">
+                <button
+                  v-for="cand in item.action_payload.codes"
+                  :key="cand"
+                  type="button"
+                  :disabled="disabled"
+                  class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-[11px] font-semibold text-slate-900 shadow-sm hover:border-clinical-400 hover:bg-clinical-50 disabled:opacity-50"
+                  @click="applyAddCode(item.action_payload?.kind, cand)"
+                >
+                  <Plus class="h-3 w-3 text-clinical-700" aria-hidden="true" />
+                  <span>Tambah {{ cand }}</span>
+                </button>
+              </template>
+
+              <button
+                v-else-if="item.action_type === 'CONVERT_MULTIPLICITY' && item.action_payload?.target_token"
                 type="button"
                 :disabled="disabled"
-                class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-[11px] font-semibold text-slate-900 shadow-sm hover:border-clinical-400 hover:bg-clinical-50 disabled:opacity-50"
-                @click="applyAddCode(item.action_payload?.kind, cand)"
+                class="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-950 shadow-sm hover:bg-amber-100 disabled:opacity-50"
+                @click="applyConvertMultiplicity(item.action_payload?.base_code, item.action_payload?.target_token)"
               >
-                <Plus class="h-3 w-3 text-clinical-700" aria-hidden="true" />
-                <span>Tambah {{ cand }}</span>
+                <span>Ubah ke {{ item.action_payload.target_token }}</span>
               </button>
-            </template>
 
-            <button
-              v-else-if="item.action_type === 'CONVERT_MULTIPLICITY' && item.action_payload?.target_token"
-              type="button"
-              :disabled="disabled"
-              class="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-950 shadow-sm hover:bg-amber-100 disabled:opacity-50"
-              @click="applyConvertMultiplicity(item.action_payload?.base_code, item.action_payload?.target_token)"
-            >
-              <span>Ubah ke {{ item.action_payload.target_token }}</span>
-            </button>
+              <button
+                v-else-if="item.action_type === 'OPEN_QUICK_REF'"
+                type="button"
+                class="inline-flex items-center gap-1 rounded-md border border-clinical-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-clinical-800 shadow-sm hover:bg-clinical-50"
+                @click="openQuickRefAction"
+              >
+                <BookOpen class="h-3 w-3" aria-hidden="true" />
+                <span>Buka Referensi Cepat</span>
+              </button>
 
-            <button
-              v-else-if="item.action_type === 'OPEN_QUICK_REF'"
-              type="button"
-              class="inline-flex items-center gap-1 rounded-md border border-clinical-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-clinical-800 shadow-sm hover:bg-clinical-50"
-              @click="openQuickRefAction"
-            >
-              <BookOpen class="h-3 w-3" aria-hidden="true" />
-              <span>Buka Referensi Cepat</span>
-            </button>
+              <button
+                v-else-if="item.action_type === 'CREATE_DPJP_QUERY'"
+                type="button"
+                class="inline-flex items-center gap-1 rounded-md border border-clinical-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-clinical-800 shadow-sm hover:bg-clinical-50"
+                @click="createDpjpQueryAction(item)"
+              >
+                <MessageSquarePlus class="h-3 w-3" aria-hidden="true" />
+                <span>Buat Query DPJP</span>
+              </button>
+            </div>
+          </li>
+        </ul>
+      </section>
 
-            <button
-              v-else-if="item.action_type === 'CREATE_DPJP_QUERY'"
-              type="button"
-              class="inline-flex items-center gap-1 rounded-md border border-clinical-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-clinical-800 shadow-sm hover:bg-clinical-50"
-              @click="createDpjpQueryAction(item)"
-            >
-              <MessageSquarePlus class="h-3 w-3" aria-hidden="true" />
-              <span>Buat Query DPJP</span>
-            </button>
-          </div>
-        </li>
-      </ul>
-    </section>
-
-    <div v-if="result" role="status" class="space-y-2" :class="{ 'opacity-75 transition-opacity': stale || checking }">
-      <p class="text-slate-500">Versi master · iDRG {{ result.versions.IDRG?.version ?? '—' }} · INA-CBG {{ result.versions.INA_CBG?.version ?? '—' }}</p>
       <article v-for="(finding, idx) in result.findings" :key="idx" class="rounded-lg border border-slate-200 px-3 py-2">
         <div class="flex flex-wrap items-center gap-1.5 font-semibold text-slate-800">
           <span class="font-mono">{{ finding.input.code }}</span>
